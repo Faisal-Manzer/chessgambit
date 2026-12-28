@@ -38,6 +38,23 @@ function isSacrifice(fenBefore, made) {
   return false;
 }
 
+// 0 to 100 for one move, from the winning chance it gave away (the curve Lichess publishes).
+export const accuracy = (loss) => Math.round(Math.min(100, Math.max(0, 103.1668 * Math.exp(-0.04354 * loss) - 3.1669)) * 10) / 10;
+
+// Plain facts about a position. Material counts pawn 1, knight and bishop 3, rook 5, queen 9.
+export function features(chess, ply) {
+  const sum = { w: 0, b: 0 };
+  let pieces = 0;
+  for (const p of chess.board().flat()) if (p) {
+    sum[p.color] += VALUE[p.type];
+    if (p.type !== 'p') pieces += VALUE[p.type];
+  }
+  return {
+    fen: chess.fen(), materialWhite: sum.w, materialBlack: sum.b, legalMoves: chess.moves().length, inCheck: Number(chess.inCheck()),
+    phase: pieces <= 26 ? 'endgame' : ply <= 20 ? 'opening' : 'middlegame',
+  };
+}
+
 // before/after: Stockfish's view of the position either side of the move.
 // Limits follow the usual win-chance bands: 2, 5, 10 and 20 points lost.
 export function classify({ before, after, fen, uci, previousTo }) {

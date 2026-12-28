@@ -10,7 +10,7 @@ const root = dirname(fileURLToPath(import.meta.url));
 const port = Number(process.env.PORT ?? 5151);
 const match = new Match({
   engine: new Stockfish(),
-  analyst: new Stockfish({ threads: 2, lines: 2 }),
+  analyst: new Stockfish({ threads: 2, lines: 3 }),
   dataDir: process.env.DATA_DIR ?? join(root, 'data'),
   restartMs: Number(process.env.RESTART_MS ?? 5000),
 });

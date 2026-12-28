@@ -7,7 +7,7 @@ import { join } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { promisify } from 'node:util';
 import { Chess } from 'chess.js';
-import { classify } from './review.js';
+import { accuracy, classify, features } from './review.js';
 import { Store } from './db.js';
 import { describe, modelName } from './players.js';
 
@@ -137,12 +137,15 @@ export class Match extends EventEmitter {
     this.chess = new Chess();
     Object.assign(this, {
       result: null, restartAt: null, comment: null, model: null, effort: null, eval: null, error: null,
-      illegal: 0, times: [], quality: [], paused: false, spent: 0, turnAt: Date.now(),
+      illegal: 0, times: [], quality: [], accuracy: [], paused: false, spent: 0, turnAt: Date.now(),
     });
   }
 
   begin() {
-    if (this.game) this.store.abandonGame(this.game);
+    if (this.game) {
+      if (!this.result) this.store.event(this.game, this.times.length, 'abandoned');
+      this.store.abandonGame(this.game);
+    }
     this.reset();
     const next = this.running() ? this.pairing() : null;
     if (next) {
@@ -160,6 +163,7 @@ export class Match extends EventEmitter {
       ...this.engineColumns(), base: time?.base ?? null, inc: time?.inc ?? null, help: Number(this.help),
     });
     this.store.describeGame(this.game, this.environment(), instructions());
+    this.store.event(this.game, 0, 'started', { seats: this.seats, engine: this.engineSettings, time, engineHelp: this.help });
     this.changed();
   }
 
@@ -202,6 +206,7 @@ export class Match extends EventEmitter {
       this.chess.move(m.uci);
       this.times.push(m.think_ms);
       this.quality[m.ply] = m.quality;
+      this.accuracy[m.ply] = m.accuracy;
       if (m.player === 'claude') {
         this.comment = m.comment;
         this.model = m.model;
@@ -211,6 +216,7 @@ export class Match extends EventEmitter {
     this.illegal = this.store.illegalCount(g.id);
     this.spent = g.turn_ms;
     if (g.plies) { this.paused = true; this.turnAt = null; }
+    this.store.event(g.id, g.plies, 'restored', { turnMs: g.turn_ms });
     this.changed();
   }
 
@@ -246,11 +252,13 @@ export class Match extends EventEmitter {
     this.engine.stop();
     clearTimeout(this.flag);
     this.store.setTurn(this.game, this.spent);
+    this.store.event(this.game, this.times.length, 'paused', { turnMs: this.spent, clock: this.clock });
     this.emit('change');
   }
   resume() {
     if (!this.paused) return;
     this.paused = false;
+    this.store.event(this.game, this.times.length, 'resumed');
     this.turnAt = Date.now();
     this.changed();
   }
@@ -269,6 +277,13 @@ export class Match extends EventEmitter {
     this.work();
   }
   catchUp() {
+    for (const { game_id: id, ply } of this.store.missingFacts()) {
+      const chess = new Chess();
+      for (const m of this.store.moves(id).slice(0, ply)) chess.move(m.uci);
+      this.store.setFacts(id, ply, features(chess, ply));
+    }
+    for (const m of this.store.missingAccuracy()) this.store.setQuality(m.game_id, m.ply, m.quality, m.win_loss, accuracy(m.win_loss));
+    this.refresh();
     for (const { id, plies } of this.store.unanalysed()) {
       const uci = this.store.moves(id).map((m) => m.uci);
       for (let ply = 0; ply <= plies; ply++)
@@ -287,19 +302,29 @@ export class Match extends EventEmitter {
   }
   async analysePosition({ game, uci }) {
     const ply = uci.length;
-    if (this.store.position(game, ply)) return;
+    const stored = this.store.position(game, ply);
+    if (stored) {
+      if (this.game === game && this.times.length === ply && !this.result && stored.lines) {
+        const { cp, mate } = stored.lines[0];
+        this.eval = cp === undefined ? { mate } : { cp };
+        this.emit('change');
+      }
+      return;
+    }
     const chess = new Chess();
     for (const m of uci) chess.move(m);
     const end = terminal(chess);
     const score = end ? { terminal: end, ...(end === 'draw' ? { cp: 0 } : {}) } : await this.analyst.evaluate(uci, ANALYSIS_MS);
     if (!score || this.closed) return;
+    const facts = features(chess, ply);
     const best = score.lines?.[0].pv[0];
-    this.store.addPosition(game, ply, { ...score, bestSan: best ? chess.move(best).san : null });
+    this.store.addPosition(game, ply, { ...score, facts, bestSan: best ? chess.move(best).san : null });
     this.judge(game, uci, ply);
     this.judge(game, this.store.moves(game).map((m) => m.uci), ply + 1);
     const g = this.store.game(game);
     if (g.status === 'finished' && ![...this.liveJobs, ...this.oldJobs].some((j) => j.game === game))
       this.store.setPgn(game, buildPgn(g, this.store.moves(game), this.store.positions(game), g.result, g.reason, this.playersOf(g)));
+    if (g.status === 'finished') this.standings = this.store.standings();
     if (this.game !== game) return;
     if (this.times.length === ply && !this.result && !end) this.eval = score;
     this.emit('change');
@@ -313,8 +338,9 @@ export class Match extends EventEmitter {
     const played = uci.slice(0, ply - 1).map((m) => chess.move(m));
     if (after.terminal === 'checkmate') after.mate = ply % 2 ? 1 : -1;
     const { quality, loss } = classify({ before, after, fen: chess.fen(), uci: uci[ply - 1], previousTo: played.at(-1)?.to });
-    this.store.setQuality(game, ply, quality, loss);
-    if (this.game === game) this.quality[ply] = quality;
+    const points = accuracy(loss);
+    this.store.setQuality(game, ply, quality, loss, points);
+    if (this.game === game) { this.quality[ply] = quality; this.accuracy[ply] = points; }
   }
 
   showBar(on) {
@@ -445,6 +471,7 @@ export class Match extends EventEmitter {
         this.store.tournamentStatus(this.tournament.id, 'finished');
     });
     if (terminal(this.chess)) this.analyse();
+    this.store.event(this.game, this.times.length, 'finished', { result, reason, clock: this.clock });
     const ended = this.running();
     this.refresh();
     if (!(ended && this.tournament.status === 'finished')) {
@@ -521,7 +548,10 @@ export class Match extends EventEmitter {
 
   close() {
     if (this.closed) return;
-    if (!this.result) this.store.setTurn(this.game, Math.round(this.elapsed()));
+    if (!this.result) {
+      this.store.setTurn(this.game, Math.round(this.elapsed()));
+      this.store.event(this.game, this.times.length, 'server stopped', { turnMs: Math.round(this.elapsed()), clock: this.clock });
+    }
     this.closed = true;
     clearTimeout(this.timer);
     clearTimeout(this.flag);
@@ -588,7 +618,11 @@ export class Match extends EventEmitter {
         ? this.chess.moves({ verbose: true }).map(({ from, to, promotion }) => ({ from, to, promotion })) : [],
       result: this.result, restartIn: this.restartAt ? Math.max(0, this.restartAt - Date.now()) : null,
       names: Object.fromEntries(['w', 'b'].map((c) => [c, this.seats[c] === 'claude' && this.model && this.model !== 'analysis-script' ? modelName(this.model) : NAMES[this.seats[c]]])),
-      standings: this.standings.map(({ player, games, wins, draws, losses, points }) => ({ player, games, wins, draws, losses, points })),
+      standings: this.standings.map(({ player, games, wins, draws, losses, points, accuracy: score }) => ({ player, games, wins, draws, losses, points, accuracy: score })),
+      accuracy: Object.fromEntries([['w', 1], ['b', 0]].map(([c, odd]) => {
+        const all = this.accuracy.filter((a, ply) => ply % 2 === odd && a != null);
+        return [c, all.length ? all.reduce((x, y) => x + y, 0) / all.length : null];
+      })),
       help: this.help, helpSetting: this.helpSetting,
       paused: this.paused, turnMs: this.elapsed(), ticking: this.turnAt !== null,
       clock: this.clock && { w: this.left('w'), b: this.left('b'), live: this.live() },

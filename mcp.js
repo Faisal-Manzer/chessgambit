@@ -50,7 +50,7 @@ server.registerTool('make_move', {
     effort: z.string().optional().describe('Leave out. The project hook fills in the real effort level.'),
     session: z.string().optional().describe('Leave out. Filled in by the project hook.'),
     toolUseId: z.string().optional().describe('Leave out. Filled in by the project hook.'),
-    comment: z.string().max(280).optional().describe('One-sentence public remark for spectators, shown next to the board and saved in the PGN'),
+    comment: z.string().max(280).optional().describe('One sentence for spectators on what the move does. Shown next to the board and saved with the game'),
   },
 }, async (args) => {
   const client = server.server.getClientVersion();

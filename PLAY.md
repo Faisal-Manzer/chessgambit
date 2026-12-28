@@ -13,7 +13,7 @@ For every move
 3. If `engineHelp` is true, check your choice with the `search` tool (`ms: 1000, lines: 2`). It is your own engine, not Stockfish, and shows its best lines scored for you.
    If `engineHelp` is false, this game tests your chess alone. Do not call `search` or run any engine or script. Double-check your move for blunders yourself instead.
 4. If the tool disagrees with you, look again. Follow it on concrete tactics. Trust your own judgment on plans and on small differences in score.
-5. Call `make_move` with the current `game` number and your move. You may add a one-sentence `comment` for spectators. When you play me, do not reveal plans or threats in it.
+5. Call `make_move` with the current `game` number and your move. Add a one-sentence `comment` for spectators saying what the move does, as a chess commentator would. When you play me, do not reveal plans or threats in it.
    Leave `model` and `effort` out: a project hook records the real values. If a move is refused because one is missing, stop and tell me. Never fill them in yourself.
 6. `make_move` returns the position after the reply. Continue from step 2.
 

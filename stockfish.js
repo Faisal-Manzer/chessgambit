@@ -60,7 +60,7 @@ export class Stockfish {
       this.#send('isready');
       await ready;
       this.#send(`position startpos${uciMoves.length ? ' moves ' + uciMoves.join(' ') : ''}`);
-      this.info = { depth: 0, nodes: 0, lines: [] };
+      this.info = { depth: 0, nodes: 0, lines: [], history: [] };
       const best = this.#until('bestmove');
       this.#send(`go movetime ${ms}`);
       const move = (await best).split(' ')[1];
@@ -75,6 +75,8 @@ export class Stockfish {
     if (!m || !this.info) return;
     const [, depth, rank, unit, value, nodes, pv] = m;
     this.info.lines[(rank ?? 1) - 1] = { [unit]: Number(value), depth: Number(depth), pv: pv.trim().split(' ') };
+    // How the first choice changed as the search went deeper.
+    if ((rank ?? '1') === '1') this.info.history.push({ depth: Number(depth), [unit]: Number(value), move: pv.split(' ')[0], nodes: Number(nodes) });
     this.info.nodes = Number(nodes);
     this.info.depth = this.info.lines[0]?.depth ?? 0;
   }
@@ -87,13 +89,13 @@ export class Stockfish {
 
   // Full strength, scores from White's side.
   async evaluate(uciMoves, ms) {
-    const { depth, nodes, lines } = await this.search(uciMoves, { full: true, ms });
+    const { depth, nodes, lines, history } = await this.search(uciMoves, { full: true, ms });
     if (!lines[0]) return null;
     const sign = uciMoves.length % 2 ? -1 : 1;
     const flip = ({ cp, mate, ...rest }) => (cp === undefined ? { mate: mate * sign, ...rest } : { cp: cp * sign, ...rest });
     const all = lines.filter(Boolean).map(flip);
     const { cp, mate } = all[0];
-    return { ...(cp === undefined ? { mate } : { cp }), depth, nodes, lines: all };
+    return { ...(cp === undefined ? { mate } : { cp }), depth, nodes, lines: all, history: history.map(flip) };
   }
 
   stop() { this.#send('stop'); }

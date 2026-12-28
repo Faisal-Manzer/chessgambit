@@ -73,6 +73,11 @@ CREATE TABLE IF NOT EXISTS searches (
   lines TEXT NOT NULL,               -- JSON, scores for the side to move
   at TEXT NOT NULL
 );
+CREATE TABLE IF NOT EXISTS events (
+  id INTEGER PRIMARY KEY, game_id INTEGER REFERENCES games(id), ply INTEGER,
+  type TEXT NOT NULL,                -- started, paused, resumed, server stopped, restored, finished, abandoned
+  detail TEXT, at TEXT NOT NULL
+);
 CREATE INDEX IF NOT EXISTS searches_by_game ON searches(game_id, ply);
 CREATE INDEX IF NOT EXISTS games_by_tournament ON games(tournament_id, status);
 CREATE VIEW IF NOT EXISTS tournament_scores AS
@@ -93,6 +98,7 @@ CREATE VIEW player_results AS
     (SELECT SUM(think_ms) FROM moves WHERE game_id = g.id AND color = s.c) AS think_ms,
     (SELECT COUNT(*) FROM moves WHERE game_id = g.id AND color = s.c) AS moves,
     (SELECT AVG(win_loss) FROM moves WHERE game_id = g.id AND color = s.c) AS avg_win_loss,
+    (SELECT ROUND(AVG(accuracy), 1) FROM moves WHERE game_id = g.id AND color = s.c) AS accuracy,
     (SELECT SUM(output_tokens) FROM moves WHERE game_id = g.id AND color = s.c) AS output_tokens,
     (SELECT SUM(thinking_tokens) FROM moves WHERE game_id = g.id AND color = s.c) AS thinking_tokens
   FROM games g JOIN (SELECT 'white' AS color, 'w' AS c, '1-0' AS win UNION ALL SELECT 'black', 'b', '0-1') s
@@ -102,7 +108,7 @@ CREATE VIEW player_results AS
 CREATE VIEW standings AS
   SELECT player_id, player, COUNT(*) AS games, SUM(score = 1) AS wins, SUM(score = 0.5) AS draws, SUM(score = 0) AS losses,
     SUM(score) AS points, ROUND(SUM(think_ms) / 1000.0 / SUM(moves), 1) AS seconds_per_move,
-    ROUND(AVG(avg_win_loss), 2) AS avg_win_loss, ROUND(1.0 * SUM(thinking_tokens) / SUM(moves)) AS thinking_tokens_per_move
+    ROUND(AVG(accuracy), 1) AS accuracy, ROUND(AVG(avg_win_loss), 2) AS avg_win_loss, ROUND(1.0 * SUM(thinking_tokens) / SUM(moves)) AS thinking_tokens_per_move
   FROM player_results GROUP BY player_id;
 DROP VIEW IF EXISTS model_scores;
 CREATE VIEW model_scores AS
@@ -134,6 +140,10 @@ export class Store {
     this.#addColumn('moves', 'win_loss', 'REAL'); // winning chance given away, 0 to 100
     // Whether Claude could use its search tool. Older games all could.
     for (const table of ['tournaments', 'games']) this.#addColumn(table, 'engine_help', 'INTEGER NOT NULL DEFAULT 1');
+    this.#addColumn('moves', 'accuracy', 'REAL'); // 0 to 100
+    for (const c of ['fen', 'phase', 'history']) this.#addColumn('positions', c); // history: JSON, first choice at each depth
+    for (const c of ['material_white', 'material_black', 'legal_moves', 'in_check']) this.#addColumn('positions', c, 'INTEGER');
+    this.#addColumn('searches', 'history');
     for (const c of ['session_id', 'tool_use_id', 'client']) this.#addColumn('moves', c);
     for (const c of ['player_id', 'requests', 'input_tokens', 'cache_write_tokens', 'cache_read_tokens', 'output_tokens', 'thinking_tokens'])
       this.#addColumn('moves', c, 'INTEGER');
@@ -246,28 +256,42 @@ export class Store {
       }
     });
   }
-  addPosition(game, ply, { terminal = null, cp = null, mate = null, depth = null, nodes = null, bestSan = null, lines = null }) {
+  addPosition(game, ply, { terminal = null, cp = null, mate = null, depth = null, nodes = null, bestSan = null, lines = null, history = null, facts }) {
     this.transaction(() => {
-      this.sql('INSERT OR REPLACE INTO positions VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)')
-        .run(game, ply, terminal, cp, mate, depth, nodes, bestSan, lines?.[0].pv[0] ?? null, lines && JSON.stringify(lines));
+      this.sql(`INSERT OR REPLACE INTO positions (game_id, ply, terminal, cp, mate, depth, nodes, best_san, best_uci, lines, history)
+        VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`).run(game, ply, terminal, cp, mate, depth, nodes, bestSan,
+        lines?.[0].pv[0] ?? null, lines && JSON.stringify(lines), history && JSON.stringify(history));
+      this.setFacts(game, ply, facts);
       this.sql('UPDATE moves SET eval_cp = ?, eval_mate = ?, eval_depth = ? WHERE game_id = ? AND ply = ?').run(cp, mate, depth, game, ply);
     });
+  }
+  setFacts(game, ply, f) {
+    this.sql(`UPDATE positions SET fen = ?, phase = ?, material_white = ?, material_black = ?, legal_moves = ?, in_check = ? WHERE game_id = ? AND ply = ?`)
+      .run(f.fen, f.phase, f.materialWhite, f.materialBlack, f.legalMoves, f.inCheck, game, ply);
+  }
+  // Rows written before these columns existed.
+  missingFacts() { return this.sql('SELECT game_id, ply FROM positions WHERE fen IS NULL').all(); }
+  missingAccuracy() { return this.sql('SELECT game_id, ply, quality, win_loss FROM moves WHERE win_loss IS NOT NULL AND accuracy IS NULL').all(); }
+  event(game, ply, type, detail = null) {
+    this.sql('INSERT INTO events (game_id, ply, type, detail, at) VALUES (?, ?, ?, ?, ?)').run(game, ply, type, detail && JSON.stringify(detail), now());
   }
   position(game, ply) {
     const p = this.sql('SELECT * FROM positions WHERE game_id = ? AND ply = ?').get(game, ply);
     return p && { ...p, lines: p.lines && JSON.parse(p.lines) };
   }
   positions(game) { return this.sql('SELECT * FROM positions WHERE game_id = ? ORDER BY ply').all(game); }
-  setQuality(game, ply, quality, loss) { this.sql('UPDATE moves SET quality = ?, win_loss = ? WHERE game_id = ? AND ply = ?').run(quality, loss, game, ply); }
+  setQuality(game, ply, quality, loss, accuracy) {
+    this.sql('UPDATE moves SET quality = ?, win_loss = ?, accuracy = ? WHERE game_id = ? AND ply = ?').run(quality, loss, accuracy, game, ply);
+  }
   // Positions a stopped server never got to.
   unanalysed() {
     return this.sql(`SELECT id, plies FROM games g WHERE plies > 0
       AND (SELECT COUNT(*) FROM positions WHERE game_id = g.id) < plies + 1 ORDER BY id`).all();
   }
   setPgn(id, pgn) { this.sql('UPDATE games SET pgn = ? WHERE id = ?').run(pgn, id); }
-  addSearch(game, ply, player, { ms = null, depth = null, nodes = null, lines }) {
-    this.sql('INSERT INTO searches (game_id, ply, player, asked_ms, depth, nodes, lines, at) VALUES (?, ?, ?, ?, ?, ?, ?, ?)')
-      .run(game, ply, player, ms, depth, nodes, JSON.stringify(lines), now());
+  addSearch(game, ply, player, { ms = null, depth = null, nodes = null, lines, history = null }) {
+    this.sql('INSERT INTO searches (game_id, ply, player, asked_ms, depth, nodes, lines, history, at) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)')
+      .run(game, ply, player, ms, depth, nodes, JSON.stringify(lines), history && JSON.stringify(history), now());
   }
   reject(game, ply, player, kind, move, reason) {
     this.sql('INSERT INTO rejected_moves (game_id, ply, player, kind, move, reason, at) VALUES (?, ?, ?, ?, ?, ?, ?)').run(game, ply, player, kind, move, reason, now());

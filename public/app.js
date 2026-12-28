@@ -117,6 +117,7 @@ const SHAPE = {
   star: '<path d="M10 3.800l1.900 3.900 4.300.6-3.100 3 .7 4.300-3.800-2-3.800 2 .7-4.300-3.100-3 4.300-.6z"/>',
   tick: '<path d="M8.700 14.300l-3.900-3.900 1.600-1.600 2.300 2.300 4.900-5 1.600 1.600z"/>',
 };
+const percent = (n) => (n == null ? '' : n.toFixed(1));
 const ratingIcon = (quality, className) => {
   const [name, mark] = RATING[quality];
   return `<svg class="${className} ${quality}" viewBox="0 0 20 20" role="img" aria-label="${name}"><circle cx="10" cy="10" r="10"/>${SHAPE[mark] ?? `<text x="10" y="14.300">${mark}</text>`}</svg>`;
@@ -139,7 +140,8 @@ function drawRatings() {
   const count = (q, side) => quality.filter((x, i) => x === q && i % 2 === side).length;
   $('tally').innerHTML = `<tr><th>Ratings</th><th>${nameOf('w')}</th><th>${nameOf('b')}</th></tr>`
     + Object.keys(RATING).filter((q) => quality.includes(q))
-      .map((q) => `<tr><td>${ratingIcon(q, 'icon')} ${RATING[q][0]}</td><td>${count(q, 0)}</td><td>${count(q, 1)}</td></tr>`).join('');
+      .map((q) => `<tr><td>${ratingIcon(q, 'icon')} ${RATING[q][0]}</td><td>${count(q, 0)}</td><td>${count(q, 1)}</td></tr>`).join('')
+    + `<tr><td>Accuracy</td><td>${percent(state.accuracy?.w)}</td><td>${percent(state.accuracy?.b)}</td></tr>`;
 }
 
 const clockText = (ms) => {
@@ -260,8 +262,8 @@ function drawSide() {
   $('eloOut').textContent = state.engine.full ? 'unlimited' : $('elo').value;
   $('full').checked = state.engine.full;
   $('elo').disabled = state.engine.full;
-  const standing = (state.standings ?? []).map((p) => `<tr><td>${p.player}</td><td>${p.wins}</td><td>${p.draws}</td><td>${p.losses}</td><td>${p.points}/${p.games}</td></tr>`);
-  $('scores').innerHTML = standing.length ? `<tr><th>Player</th><th>Won</th><th>Drawn</th><th>Lost</th><th>Score</th></tr>${standing.join('')}` : '<tr><td>No finished games yet.</td></tr>';
+  const standing = (state.standings ?? []).map((p) => `<tr><td>${p.player}</td><td>${p.wins}</td><td>${p.draws}</td><td>${p.losses}</td><td>${p.points}/${p.games}</td><td>${percent(p.accuracy)}</td></tr>`);
+  $('scores').innerHTML = standing.length ? `<tr><th>Player</th><th>Won</th><th>Drawn</th><th>Lost</th><th>Score</th><th>Accuracy</th></tr>${standing.join('')}` : '<tr><td>No finished games yet.</td></tr>';
 }
 
 function receive(next) {

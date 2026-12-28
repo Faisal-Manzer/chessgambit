@@ -8,14 +8,26 @@ Chess in the browser between you, Claude (through MCP) and Stockfish.
     npm run build:analysis # Claude's own search tool, needed by the tests
     npm test
 
+## Let Claude play
+
+With the server running, start a tournament or a game with Claude in the browser. Then, in a second terminal in this folder:
+
+    claude --model claude-fable-5-2 --effort max --tools "" --strict-mcp-config --mcp-config .mcp.json -- "$(cat PLAY.md)"
+
+- Change `--model` and `--effort` to choose the player. Each combination gets its own standings.
+- `--tools ""` and `--strict-mcp-config` leave Claude only the chess tools, so it cannot run Stockfish or read the database.
+- Keep the `--` before the prompt. Without it, the prompt is read as an MCP config file.
+- Accept the folder trust prompt the first time.
+- Press "Pause clock" before closing the session in the middle of a game.
+
+## How it works
+
 - `server.js`, `game.js`, `db.js`: local server, rules and storage. Finished games restart after 5 seconds with colors swapped.
 - `mcp.js`: MCP server, registered in `.mcp.json`. Tools: get_state, wait_for_turn, make_move, resign, new_game. It never exposes Stockfish output.
 - Move ratings (`review.js`): brilliant, great, best, excellent, good, inaccuracy, mistake or blunder, from the winning chance each move gives away.
 - Players (`players.js`): a player is an exact setup, such as "Fable 5.2, max, no engine" or "Stockfish 1500". Changing model or effort mid-game marks the game `mixed` and leaves it out of the standings.
 - Token counts: a background hook (`.claude/hooks/record-tokens.js`) adds input, output and thinking tokens to each of Claude's moves. It reads counts from the session log, never content.
 - Engine help: untick "Let Claude use its search engine" under New game to test Claude's own chess. The server then refuses `search`, and the choice is saved with every game and tournament.
-- Playing session: to rule out cheating, start Claude with only the chess tools:
-  `claude --tools "" --strict-mcp-config --mcp-config .mcp.json -- "$(cat PLAY.md)"`
 - Analysis bar: a second, full-strength Stockfish scores each position for the browser only. Turn it off with "Show analysis bar".
 - Tournament: Claude vs Stockfish, 10 games at each of 9 levels (1320, then 1500 to 2900 in steps of 200).
 - Clock: 10 minutes a side by default, nothing added per move. Each side's first move is free. Running out loses. Pause freezes it, and stopping the server pauses the game.

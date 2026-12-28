@@ -40,6 +40,10 @@ test('each setup is its own player, with full details of the game', (t) => {
 
   assert.equal(m.recordTokens([{ toolUseId: 'toolu_1', requests: 2, input: 4, cacheWrite: 10, cacheRead: 20, output: 300, thinking: 250 }]), 1);
   assert.throws(() => m.recordTokens([{ toolUseId: 'toolu_1', output: -1 }]), /Bad token/);
+  assert.deepEqual(m.store.tokens(id), { total: 334, input: 14, cached: 20, output: 300, thinking: 250 });
+  assert.equal(m.view().tokens, null, 'the current game has no counts yet');
+  m.recordTokens([{ toolUseId: 'toolu_3', requests: 1, input: 1, cacheWrite: 2, cacheRead: 3, output: 4, thinking: 0 }]);
+  assert.equal(m.view().tokens.total, 10, 'counts arriving after the game ended are shown');
   const [move] = m.store.moves(id);
   assert.deepEqual([move.thinking_tokens, move.output_tokens, move.session_id, move.client], [250, 300, 's1', 'claude-code 2.1.358']);
   const row = m.store.game(id), env = JSON.parse(row.environment);

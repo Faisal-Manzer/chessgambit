@@ -110,6 +110,16 @@ CREATE VIEW standings AS
     SUM(score) AS points, ROUND(SUM(think_ms) / 1000.0 / SUM(moves), 1) AS seconds_per_move,
     ROUND(AVG(accuracy), 1) AS accuracy, ROUND(AVG(avg_win_loss), 2) AS avg_win_loss, ROUND(1.0 * SUM(thinking_tokens) / SUM(moves)) AS thinking_tokens_per_move
   FROM player_results GROUP BY player_id;
+DROP VIEW IF EXISTS game_tokens;
+-- Tokens Claude used in each game. counted_moves below moves means some counts never arrived.
+CREATE VIEW game_tokens AS
+  SELECT g.id AS game_id, g.tournament_id, g.stockfish_elo AS elo, g.status, g.result, g.reason, g.claude_model, g.claude_effort, g.engine_help,
+    COUNT(*) AS moves, COUNT(m.output_tokens) AS counted_moves, SUM(m.requests) AS requests,
+    SUM(m.input_tokens) AS input_tokens, SUM(m.cache_write_tokens) AS cache_write_tokens, SUM(m.cache_read_tokens) AS cache_read_tokens,
+    SUM(m.output_tokens) AS output_tokens, SUM(m.thinking_tokens) AS thinking_tokens,
+    SUM(m.input_tokens + m.cache_write_tokens + m.cache_read_tokens + m.output_tokens) AS total_tokens
+  FROM games g JOIN moves m ON m.game_id = g.id AND m.player = 'claude'
+  GROUP BY g.id;
 DROP VIEW IF EXISTS model_scores;
 CREATE VIEW model_scores AS
   SELECT tournament_id, claude_model, claude_effort, engine_help, stockfish_elo AS elo, COUNT(*) AS played,
@@ -199,6 +209,15 @@ export class Store {
     return this.transaction(() => list.reduce((n, t) => n + Number(this.sql(`UPDATE moves SET requests = ?, input_tokens = ?,
       cache_write_tokens = ?, cache_read_tokens = ?, output_tokens = ?, thinking_tokens = ? WHERE tool_use_id = ?`)
       .run(t.requests, t.input, t.cacheWrite, t.cacheRead, t.output, t.thinking, t.toolUseId).changes), 0));
+  }
+
+  // Null until the first count of the game arrives.
+  tokens(game) {
+    const t = this.sql('SELECT * FROM game_tokens WHERE game_id = ?').get(game);
+    return t?.counted_moves ? {
+      total: t.total_tokens, input: t.input_tokens + t.cache_write_tokens, cached: t.cache_read_tokens,
+      output: t.output_tokens, thinking: t.thinking_tokens,
+    } : null;
   }
 
   setting(key, fallback) {

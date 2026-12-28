@@ -112,7 +112,7 @@ test('records the model per move and per game, and upgrades an older database', 
   assert.match(m.store.allPgn(), /White "Opus 5, low, with engine"[\s\S]*changed setup/);
   assert.equal(m.store.game(m.game).claude_effort, 'low, high');
   assert.equal(m.store.db.prepare('SELECT losses FROM model_scores').get().losses, 1);
-  m.store.db.exec('DROP VIEW model_scores; ALTER TABLE moves DROP COLUMN model; ALTER TABLE games DROP COLUMN claude_model; ALTER TABLE moves DROP COLUMN effort; ALTER TABLE games DROP COLUMN claude_effort');
+  m.store.db.exec('DROP VIEW model_scores; DROP VIEW game_tokens; ALTER TABLE moves DROP COLUMN model; ALTER TABLE games DROP COLUMN claude_model; ALTER TABLE moves DROP COLUMN effort; ALTER TABLE games DROP COLUMN claude_effort');
   m.close();
   const old = open(t, m.dir);
   assert.equal(old.store.moves(m.game).length, 5);

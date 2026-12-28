@@ -136,7 +136,7 @@ export class Match extends EventEmitter {
     this.engine.stop();
     this.chess = new Chess();
     Object.assign(this, {
-      result: null, restartAt: null, comment: null, model: null, effort: null, eval: null, error: null,
+      result: null, restartAt: null, comment: null, model: null, effort: null, tokens: null, eval: null, error: null,
       illegal: 0, times: [], quality: [], accuracy: [], paused: false, spent: 0, turnAt: Date.now(),
     });
   }
@@ -186,7 +186,10 @@ export class Match extends EventEmitter {
     const ok = Array.isArray(moves) && moves.length <= 100 && moves.every((m) => typeof m.toolUseId === 'string'
       && ['requests', 'input', 'cacheWrite', 'cacheRead', 'output', 'thinking'].every((k) => Number.isInteger(m[k]) && m[k] >= 0));
     if (!ok) throw fail('Bad token counts.', 400);
-    return this.store.setTokens(moves);
+    const updated = this.store.setTokens(moves);
+    this.tokens = this.store.tokens(this.game);
+    this.emit('change');
+    return updated;
   }
 
   engineColumns() {
@@ -213,6 +216,7 @@ export class Match extends EventEmitter {
         this.effort = m.effort;
       }
     }
+    this.tokens = this.store.tokens(g.id);
     this.illegal = this.store.illegalCount(g.id);
     this.spent = g.turn_ms;
     if (g.plies) { this.paused = true; this.turnAt = null; }
@@ -630,7 +634,7 @@ export class Match extends EventEmitter {
       tournament: this.tournamentView(),
       bar: this.bar, eval: this.eval,
       scores: this.scores, engine: this.engineSettings, comment: this.comment, model: this.model, effort: this.effort, error: this.error,
-      illegal: this.illegal, claudeSeenAgo: this.claudeSeen ? Date.now() - this.claudeSeen : null,
+      tokens: this.tokens, illegal: this.illegal, claudeSeenAgo: this.claudeSeen ? Date.now() - this.claudeSeen : null,
     };
   }
 }

@@ -243,6 +243,9 @@ function drawSide() {
   $('pause').disabled = Boolean(state.result);
   $('comment').textContent = state.comment ? `${nameOf(state.seats.w === 'claude' ? 'w' : 'b')}: ${state.comment}` : '';
   $('comment').hidden = !state.comment;
+  const t = state.tokens, n = (x) => x.toLocaleString('en-US');
+  $('tokens').hidden = !t;
+  if (t) $('tokens').textContent = `Tokens this game: ${n(t.total)}. Output ${n(t.output)} (thinking ${n(t.thinking)}), new input ${n(t.input)}, cached input ${n(t.cached)}.`;
   const rows = [];
   state.san.forEach((san, i) => {
     if (i % 2 === 0) rows.push(`<li><span>${i / 2 + 1}.</span>`);

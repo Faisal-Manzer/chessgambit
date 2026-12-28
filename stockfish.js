@@ -33,6 +33,7 @@ export class Stockfish {
     proc.on('exit', (code) => fail(new Error(`Stockfish exited (code ${code})`)));
     proc.stdin.on('error', () => {});
     createInterface({ input: proc.stdout }).on('line', (line) => {
+      if (line.startsWith('id name ')) this.name = line.slice(8);
       this.#read(line);
       if (this.#waiter && line.startsWith(this.#waiter.prefix)) {
         const { resolve } = this.#waiter;

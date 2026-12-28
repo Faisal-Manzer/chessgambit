@@ -1,4 +1,5 @@
 import { DatabaseSync } from 'node:sqlite';
+import { describe } from './players.js';
 
 const SCHEMA = `
 PRAGMA journal_mode = WAL;
@@ -12,6 +13,16 @@ CREATE TABLE IF NOT EXISTS tournaments (
   base_ms INTEGER, increment_ms INTEGER, -- NULL means no time limit
   created_at TEXT NOT NULL, finished_at TEXT
 );
+CREATE TABLE IF NOT EXISTS players (
+  id INTEGER PRIMARY KEY,
+  key TEXT NOT NULL UNIQUE,          -- identifies the exact setup
+  name TEXT NOT NULL, kind TEXT NOT NULL,
+  model TEXT, effort TEXT, engine_help INTEGER, -- Claude
+  elo INTEGER, move_ms INTEGER,      -- Stockfish; NULL Elo is full strength
+  created_at TEXT NOT NULL
+);
+-- Every version of PLAY.md that was in the project when a game started.
+CREATE TABLE IF NOT EXISTS instructions (hash TEXT PRIMARY KEY, text TEXT NOT NULL, first_seen TEXT NOT NULL);
 CREATE TABLE IF NOT EXISTS games (
   id INTEGER PRIMARY KEY AUTOINCREMENT,
   tournament_id INTEGER REFERENCES tournaments(id),
@@ -73,6 +84,26 @@ CREATE VIEW IF NOT EXISTS tournament_scores AS
 `;
 // Added after the first release, so existing databases need the columns too.
 const MODELS = `
+CREATE INDEX IF NOT EXISTS moves_by_tool_use ON moves(tool_use_id);
+DROP VIEW IF EXISTS standings;
+DROP VIEW IF EXISTS player_results;
+CREATE VIEW player_results AS
+  SELECT g.id AS game_id, g.tournament_id, s.color, p.id AS player_id, p.name AS player, o.id AS opponent_id, o.name AS opponent,
+    CASE WHEN g.winner IS NULL THEN 0.5 WHEN g.result = s.win THEN 1.0 ELSE 0.0 END AS score, g.reason, g.plies,
+    (SELECT SUM(think_ms) FROM moves WHERE game_id = g.id AND color = s.c) AS think_ms,
+    (SELECT COUNT(*) FROM moves WHERE game_id = g.id AND color = s.c) AS moves,
+    (SELECT AVG(win_loss) FROM moves WHERE game_id = g.id AND color = s.c) AS avg_win_loss,
+    (SELECT SUM(output_tokens) FROM moves WHERE game_id = g.id AND color = s.c) AS output_tokens,
+    (SELECT SUM(thinking_tokens) FROM moves WHERE game_id = g.id AND color = s.c) AS thinking_tokens
+  FROM games g JOIN (SELECT 'white' AS color, 'w' AS c, '1-0' AS win UNION ALL SELECT 'black', 'b', '0-1') s
+  JOIN players p ON p.id = CASE s.c WHEN 'w' THEN g.white_player_id ELSE g.black_player_id END
+  JOIN players o ON o.id = CASE s.c WHEN 'w' THEN g.black_player_id ELSE g.white_player_id END
+  WHERE g.status = 'finished' AND g.mixed = 0;
+CREATE VIEW standings AS
+  SELECT player_id, player, COUNT(*) AS games, SUM(score = 1) AS wins, SUM(score = 0.5) AS draws, SUM(score = 0) AS losses,
+    SUM(score) AS points, ROUND(SUM(think_ms) / 1000.0 / SUM(moves), 1) AS seconds_per_move,
+    ROUND(AVG(avg_win_loss), 2) AS avg_win_loss, ROUND(1.0 * SUM(thinking_tokens) / SUM(moves)) AS thinking_tokens_per_move
+  FROM player_results GROUP BY player_id;
 DROP VIEW IF EXISTS model_scores;
 CREATE VIEW model_scores AS
   SELECT tournament_id, claude_model, claude_effort, engine_help, stockfish_elo AS elo, COUNT(*) AS played,
@@ -103,7 +134,15 @@ export class Store {
     this.#addColumn('moves', 'win_loss', 'REAL'); // winning chance given away, 0 to 100
     // Whether Claude could use its search tool. Older games all could.
     for (const table of ['tournaments', 'games']) this.#addColumn(table, 'engine_help', 'INTEGER NOT NULL DEFAULT 1');
+    for (const c of ['session_id', 'tool_use_id', 'client']) this.#addColumn('moves', c);
+    for (const c of ['player_id', 'requests', 'input_tokens', 'cache_write_tokens', 'cache_read_tokens', 'output_tokens', 'thinking_tokens'])
+      this.#addColumn('moves', c, 'INTEGER');
+    for (const c of ['white_player_id', 'black_player_id']) this.#addColumn('games', c, 'INTEGER');
+    this.#addColumn('games', 'mixed', 'INTEGER NOT NULL DEFAULT 0'); // a side changed setup mid-game
+    this.#addColumn('games', 'environment'); // JSON: versions, engine settings, machine
+    this.#addColumn('games', 'instructions_hash');
     this.db.exec(MODELS);
+    this.#namePlayers();
   }
   #addColumn(table, column, type = 'TEXT') {
     const has = this.db.prepare(`SELECT 1 FROM pragma_table_info('${table}') WHERE name = ?`).get(column);
@@ -117,6 +156,39 @@ export class Store {
     this.db.exec('BEGIN IMMEDIATE');
     try { const out = work(); this.db.exec('COMMIT'); return out; }
     catch (e) { this.db.exec('ROLLBACK'); throw e; }
+  }
+
+  // Games saved before players existed.
+  #namePlayers() {
+    const old = this.sql('SELECT DISTINCT game_id FROM moves WHERE player_id IS NULL').all();
+    if (old.length) this.transaction(() => {
+      for (const { game_id: id } of old) {
+        const g = this.game(id);
+        for (const m of this.moves(id)) this.#seat(id, m.ply, m.color, describe({
+          kind: m.player, model: m.model, effort: m.effort, help: g.engine_help, elo: g.stockfish_elo, ms: g.stockfish_move_ms }));
+      }
+    });
+  }
+  #seat(game, ply, color, p) {
+    this.sql(`INSERT OR IGNORE INTO players (key, name, kind, model, effort, engine_help, elo, move_ms, created_at)
+      VALUES (:key, :name, :kind, :model, :effort, :help, :elo, :ms, :at)`).run({ ...p, at: now() });
+    const { id } = this.sql('SELECT id FROM players WHERE key = ?').get(p.key);
+    this.sql('UPDATE moves SET player_id = ? WHERE game_id = ? AND ply = ?').run(id, game, ply);
+    const column = color === 'w' ? 'white_player_id' : 'black_player_id';
+    this.sql(`UPDATE games SET mixed = CASE WHEN ${column} IS NOT NULL AND ${column} <> :id THEN 1 ELSE mixed END,
+      ${column} = COALESCE(${column}, :id) WHERE id = :game`).run({ id, game });
+  }
+  player(id) { return id === null ? undefined : this.sql('SELECT * FROM players WHERE id = ?').get(id); }
+  standings() { return this.sql('SELECT * FROM standings ORDER BY points / games DESC, games DESC').all(); }
+  describeGame(id, environment, instructions) {
+    if (instructions) this.sql('INSERT OR IGNORE INTO instructions VALUES (?, ?, ?)').run(instructions.hash, instructions.text, now());
+    this.sql('UPDATE games SET environment = ?, instructions_hash = COALESCE(?, instructions_hash) WHERE id = ?')
+      .run(JSON.stringify(environment), instructions?.hash ?? null, id);
+  }
+  setTokens(list) {
+    return this.transaction(() => list.reduce((n, t) => n + Number(this.sql(`UPDATE moves SET requests = ?, input_tokens = ?,
+      cache_write_tokens = ?, cache_read_tokens = ?, output_tokens = ?, thinking_tokens = ? WHERE tool_use_id = ?`)
+      .run(t.requests, t.input, t.cacheWrite, t.cacheRead, t.output, t.thinking, t.toolUseId).changes), 0));
   }
 
   setting(key, fallback) {
@@ -158,10 +230,11 @@ export class Store {
   // The strength may change mid-game outside tournaments; keep what the game ended with.
   setEngine(id, elo, ms) { this.sql('UPDATE games SET stockfish_elo = ?, stockfish_move_ms = ? WHERE id = ?').run(elo, ms, id); }
 
-  addMove(m, clock) {
+  addMove({ setup, ...m }, clock) {
     this.transaction(() => {
-      this.sql(`INSERT INTO moves (game_id, ply, color, player, san, uci, fen_after, think_ms, clock_ms, comment, model, effort, played_at)
-        VALUES (:game, :ply, :color, :player, :san, :uci, :fen, :thinkMs, :clockMs, :comment, :model, :effort, :at)`).run({ ...m, at: now() });
+      this.sql(`INSERT INTO moves (game_id, ply, color, player, san, uci, fen_after, think_ms, clock_ms, comment, model, effort, session_id, tool_use_id, client, played_at)
+        VALUES (:game, :ply, :color, :player, :san, :uci, :fen, :thinkMs, :clockMs, :comment, :model, :effort, :session, :toolUseId, :client, :at)`).run({ ...m, at: now() });
+      this.#seat(m.game, m.ply, m.color, setup);
       const side = m.color === 'w' ? 'white' : 'black';
       this.sql(`UPDATE games SET plies = ?, turn_ms = 0, ${side}_think_ms = ${side}_think_ms + ?, white_clock_ms = ?, black_clock_ms = ? WHERE id = ?`)
         .run(m.ply, m.thinkMs, clock?.w ?? null, clock?.b ?? null, m.game);

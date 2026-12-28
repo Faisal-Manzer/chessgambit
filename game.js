@@ -1,12 +1,15 @@
 import { EventEmitter } from 'node:events';
-import { mkdirSync } from 'node:fs';
+import { execFile, execFileSync } from 'node:child_process';
+import { createHash } from 'node:crypto';
+import { mkdirSync, readFileSync } from 'node:fs';
+import os from 'node:os';
 import { join } from 'node:path';
-import { execFile } from 'node:child_process';
 import { fileURLToPath } from 'node:url';
 import { promisify } from 'node:util';
 import { Chess } from 'chess.js';
 import { classify } from './review.js';
 import { Store } from './db.js';
+import { describe, modelName } from './players.js';
 
 export const PLAYERS = ['you', 'claude', 'stockfish'];
 export const ELO = { min: 1320, max: 3190 };
@@ -39,7 +42,19 @@ function terminal(chess) {
   return chess.isStalemate() || chess.isDraw() || chess.isThreefoldRepetition() ? 'draw' : null;
 }
 
-function buildPgn(game, moves, positions, result, reason) {
+// The code version running, marked when files differ from the commit.
+function codeVersion() {
+  const git = (...a) => execFileSync('git', a, { cwd: fileURLToPath(new URL('.', import.meta.url)), encoding: 'utf8', stdio: ['ignore', 'pipe', 'ignore'] }).trim();
+  try { return git('rev-parse', '--short', 'HEAD') + (git('status', '--porcelain') ? ' with changes' : ''); } catch { return null; }
+}
+function instructions() {
+  try {
+    const text = readFileSync(new URL('./PLAY.md', import.meta.url), 'utf8');
+    return { text, hash: createHash('sha256').update(text).digest('hex').slice(0, 16) };
+  } catch { return null; }
+}
+
+function buildPgn(game, moves, positions, result, reason, players) {
   const best = new Map(positions.map((p) => [p.ply, p.best_san]));
   const c = new Chess();
   for (const m of moves) {
@@ -56,17 +71,17 @@ function buildPgn(game, moves, positions, result, reason) {
     if (m.comment) notes.push(m.comment.replaceAll('{', '(').replaceAll('}', ')').replaceAll('\n', ' '));
     c.setComment(notes.join(' '));
   }
-  const label = (p) => {
-    if (p === 'stockfish') return `Stockfish (${game.stockfish_elo ?? 'full strength'})`;
-    return p === 'claude' && game.claude_model ? `Claude (${game.claude_model}; effort ${game.claude_effort ?? 'unknown'}; ${game.engine_help ? 'with' : 'no'} engine help)` : NAMES[p];
-  };
+  const label = (p) => NAMES[p];
   for (const [k, v] of Object.entries({
     Event: game.tournament_id ? `chessgambit tournament ${game.tournament_id}` : 'chessgambit',
     Date: game.started_at.slice(0, 10).replaceAll('-', '.'),
     Round: String(game.tournament_game ?? game.id),
-    White: label(game.white), Black: label(game.black), Result: result,
+    White: players.w?.name ?? label(game.white), Black: players.b?.name ?? label(game.black), Result: result,
     TimeControl: game.base_ms === null ? '-' : `${game.base_ms / 1000}+${game.increment_ms / 1000}`,
     Termination: reason,
+    ...(players.w?.model && { WhiteModel: players.w.model, WhiteEffort: players.w.effort }),
+    ...(players.b?.model && { BlackModel: players.b.model, BlackEffort: players.b.effort }),
+    ...(game.mixed && { Annotator: 'A player changed setup during this game' }),
   })) c.setHeader(k, v);
   const pgn = c.pgn().trimEnd();
   return pgn.endsWith(result) ? pgn : `${pgn} ${result}`;
@@ -85,6 +100,7 @@ export class Match extends EventEmitter {
     this.engineSettings = this.store.setting('engine', { elo: ELO.min, full: false, ms: 1000 });
     this.time = this.store.setting('time', DEFAULT_TIME);
     this.bar = this.store.setting('bar', true);
+    this.code = codeVersion();
     this.helpSetting = this.store.setting('help', true);
     this.claudeSeen = 0;
     this.engineRun = 0;
@@ -101,6 +117,7 @@ export class Match extends EventEmitter {
     this.tournament = this.store.tournament();
     this.scores = this.store.scores();
     this.lastGame = this.store.lastGame() ?? null;
+    this.standings = this.store.standings();
   }
 
   running() { return this.tournament?.status === 'running'; }
@@ -142,7 +159,30 @@ export class Match extends EventEmitter {
       tournament: next ? this.tournament.id : null, number: next?.number ?? null, white: w, black: b,
       ...this.engineColumns(), base: time?.base ?? null, inc: time?.inc ?? null, help: Number(this.help),
     });
+    this.store.describeGame(this.game, this.environment(), instructions());
     this.changed();
+  }
+
+  environment() {
+    const engine = (e) => e && { name: e.name ?? null, threads: e.threads ?? null, lines: e.lines ?? null, hashMb: 128 };
+    return {
+      code: this.code, node: process.version, os: `${os.type()} ${os.release()} ${os.arch()}`,
+      cpu: os.cpus()[0]?.model ?? null, cores: os.cpus().length, memoryGb: Math.round(os.totalmem() / 2 ** 30),
+      player: engine(this.engine), analyst: this.analyst && { ...engine(this.analyst), ms: ANALYSIS_MS },
+    };
+  }
+  // The exact setup in a seat. Claude's is known once it has moved.
+  setup(kind, { model = this.model, effort = this.effort } = {}) {
+    const { elo, engineMs } = this.engineColumns();
+    return describe({ kind, model, effort, help: this.help, elo, ms: engineMs });
+  }
+  playersOf(row) { return { w: this.store.player(row.white_player_id), b: this.store.player(row.black_player_id) }; }
+
+  recordTokens(moves) {
+    const ok = Array.isArray(moves) && moves.length <= 100 && moves.every((m) => typeof m.toolUseId === 'string'
+      && ['requests', 'input', 'cacheWrite', 'cacheRead', 'output', 'thinking'].every((k) => Number.isInteger(m[k]) && m[k] >= 0));
+    if (!ok) throw fail('Bad token counts.', 400);
+    return this.store.setTokens(moves);
   }
 
   engineColumns() {
@@ -259,7 +299,7 @@ export class Match extends EventEmitter {
     this.judge(game, this.store.moves(game).map((m) => m.uci), ply + 1);
     const g = this.store.game(game);
     if (g.status === 'finished' && ![...this.liveJobs, ...this.oldJobs].some((j) => j.game === game))
-      this.store.setPgn(game, buildPgn(g, this.store.moves(game), this.store.positions(game), g.result, g.reason));
+      this.store.setPgn(game, buildPgn(g, this.store.moves(game), this.store.positions(game), g.result, g.reason, this.playersOf(g)));
     if (this.game !== game) return;
     if (this.times.length === ply && !this.result && !end) this.eval = score;
     this.emit('change');
@@ -314,13 +354,13 @@ export class Match extends EventEmitter {
     if (this.live() && this.left(this.chess.turn()) <= 0) { this.timeout(); throw fail('Out of time. This game is over.'); }
   }
 
-  claudeMove({ move, game, comment, model, effort }) {
+  claudeMove({ move, game, comment, model, effort, session, toolUseId, client }) {
     this.guard('claude', game);
     if (typeof model !== 'string' || !/^(claude-[a-z0-9.-]{3,60}(\[1m\])?|analysis-script)$/.test(model))
       throw fail('Give your exact model ID in model, such as claude-opus-5-6. The move was not played.', 422);
     if (!/^(low|medium|high|xhigh|max|none)$/.test(effort))
       throw fail('Effort level missing. The project hook in .claude/settings.json adds it. Ask the user to restart Claude Code in this folder and check /hooks. The move was not played.', 422);
-    return this.play('claude', move, { game, comment, model, effort });
+    return this.play('claude', move, { game, comment, model, effort, session, toolUseId, client });
   }
 
   // Claude's own search tool on the current position, kept for later analysis.
@@ -339,7 +379,7 @@ export class Match extends EventEmitter {
     return { lines: rows };
   }
 
-  play(player, move, { game, comment = null, model = null, effort = null } = {}) {
+  play(player, move, { game, comment = null, model = null, effort = null, session = null, toolUseId = null, client = null } = {}) {
     this.guard(player, game);
     const ply = this.times.length + 1;
     let made;
@@ -361,6 +401,7 @@ export class Match extends EventEmitter {
     this.store.addMove({
       game: this.game, ply, color, player, san: made.san, uci: made.lan, fen: made.after, thinkMs,
       clockMs: this.clock?.[color] ?? null, comment, model, effort,
+      session, toolUseId, client, setup: this.setup(player, { model, effort }),
     }, this.clock);
     const c = this.chess;
     if (c.isCheckmate()) this.finish(color, 'checkmate');
@@ -393,10 +434,11 @@ export class Match extends EventEmitter {
     this.result = { winner, reason, score: result };
     const next = swap(this.seats);
     this.store.transaction(() => {
+      this.store.describeGame(this.game, this.environment());
       const row = this.store.game(this.game);
       this.store.finishGame(this.game, {
         result, winner: winner && this.seats[winner], reason, fen: this.chess.fen(), clock: this.clock,
-        pgn: buildPgn(row, this.store.moves(this.game), this.store.positions(this.game), result, reason),
+        pgn: buildPgn(row, this.store.moves(this.game), this.store.positions(this.game), result, reason, this.playersOf(row)),
       });
       this.store.set('seats', next);
       if (this.running() && this.tournament.played + 1 >= this.tournament.levels.length * this.tournament.perLevel)
@@ -545,6 +587,8 @@ export class Match extends EventEmitter {
       legal: this.toMove() === 'you'
         ? this.chess.moves({ verbose: true }).map(({ from, to, promotion }) => ({ from, to, promotion })) : [],
       result: this.result, restartIn: this.restartAt ? Math.max(0, this.restartAt - Date.now()) : null,
+      names: Object.fromEntries(['w', 'b'].map((c) => [c, this.seats[c] === 'claude' && this.model && this.model !== 'analysis-script' ? modelName(this.model) : NAMES[this.seats[c]]])),
+      standings: this.standings.map(({ player, games, wins, draws, losses, points }) => ({ player, games, wins, draws, losses, points })),
       help: this.help, helpSetting: this.helpSetting,
       paused: this.paused, turnMs: this.elapsed(), ticking: this.turnAt !== null,
       clock: this.clock && { w: this.left('w'), b: this.left('b'), live: this.live() },

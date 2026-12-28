@@ -48,10 +48,13 @@ server.registerTool('make_move', {
     move: z.string().describe('SAN (Nf3, exd5, O-O, e8=Q) or UCI (g1f3, e7e8q)'),
     model: z.string().optional().describe('Leave out. The project hook fills in the real model ID.'),
     effort: z.string().optional().describe('Leave out. The project hook fills in the real effort level.'),
+    session: z.string().optional().describe('Leave out. Filled in by the project hook.'),
+    toolUseId: z.string().optional().describe('Leave out. Filled in by the project hook.'),
     comment: z.string().max(280).optional().describe('One-sentence public remark for spectators, shown next to the board and saved in the PGN'),
   },
 }, async (args) => {
-  const r = await call('POST', '/api/claude/move', args);
+  const client = server.server.getClientVersion();
+  const r = await call('POST', '/api/claude/move', { ...args, client: client && `${client.name} ${client.version}` });
   return r.isError ? r : call('GET', '/api/claude/wait?ms=50000');
 });
 

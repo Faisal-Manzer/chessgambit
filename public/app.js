@@ -1,6 +1,7 @@
 import { piece, NAMES } from '/pieces.js';
 
 const $ = (id) => document.getElementById(id);
+const nameOf = (color) => state.names?.[color] ?? PLAYER[state.seats[color]];
 const PLAYER = { you: 'You', claude: 'Claude', stockfish: 'Stockfish' };
 const FILES = 'abcdefgh';
 let state = null, selected = null, flipped = false, manualFlip = false, deadline = null, receivedAt = 0, seenAt = null, drag = null;
@@ -102,10 +103,10 @@ function plate(el, color) {
   el.className = `player ${color}`;
   el.classList.toggle('on', !state.result && state.turn === color);
   const detail = who === 'stockfish' ? (state.engine.full ? 'Full strength' : `${state.engine.elo} Elo`)
-    : who === 'claude' && state.model ? `${state.model}${state.effort && state.effort !== 'none' ? `, ${state.effort} effort` : ''}${state.help === false ? ', no engine help' : ''}`
+    : who === 'claude' && state.model ? `${state.effort && state.effort !== 'none' ? `${state.effort} effort, ` : ''}${state.help === false ? 'no engine' : 'with engine'}`
       : color === 'w' ? 'White' : 'Black';
   el.dataset.color = color;
-  el.innerHTML = `<span class="avatar ${who}" aria-hidden="true">${PLAYER[who][0]}</span><span class="who"><span class="name"><strong>${PLAYER[who]}</strong><span class="detail">${detail}</span></span>${captured(color)}</span><span class="move"></span><time></time>`;
+  el.innerHTML = `<span class="avatar ${who}" aria-hidden="true">${nameOf(color)[0]}</span><span class="who"><span class="name"><strong>${nameOf(color)}</strong><span class="detail">${detail}</span></span>${captured(color)}</span><span class="move"></span><time></time>`;
 }
 
 const RATING = {
@@ -136,7 +137,7 @@ function drawRatings() {
   });
   if (RATING[latest?.quality]) $('verdict').innerHTML = `${ratingIcon(latest.quality, 'icon')}<span>${state.san.at(-1)}: ${RATING[latest.quality][0].toLowerCase()}</span>`;
   const count = (q, side) => quality.filter((x, i) => x === q && i % 2 === side).length;
-  $('tally').innerHTML = `<tr><th>Ratings</th><th>${PLAYER[state.seats.w]}</th><th>${PLAYER[state.seats.b]}</th></tr>`
+  $('tally').innerHTML = `<tr><th>Ratings</th><th>${nameOf('w')}</th><th>${nameOf('b')}</th></tr>`
     + Object.keys(RATING).filter((q) => quality.includes(q))
       .map((q) => `<tr><td>${ratingIcon(q, 'icon')} ${RATING[q][0]}</td><td>${count(q, 0)}</td><td>${count(q, 1)}</td></tr>`).join('');
 }
@@ -198,7 +199,7 @@ function statusText() {
   if (state.result) {
     const { winner, reason } = state.result;
     const who = winner && state.seats[winner];
-    const head = winner ? `${PLAYER[who]} ${who === 'you' ? 'win' : 'wins'} by ${reason}.` : `Draw by ${reason}.`;
+    const head = winner ? `${nameOf(winner)} ${who === 'you' ? 'win' : 'wins'} by ${reason}.` : `Draw by ${reason}.`;
     if (deadline === null) return state.tournament?.done ? `${head} Tournament finished.` : head;
     return `${head} Next game in ${Math.max(0, Math.ceil((deadline - Date.now()) / 1000))}.`;
   }
@@ -207,7 +208,7 @@ function statusText() {
   if (state.toMove === 'you') return `Your move.${check}`;
   if (state.toMove === 'claude') {
     return seenAt && Date.now() - seenAt < 300_000
-      ? `Claude is thinking.${check}` : 'Waiting for Claude. Ask it in Claude Code to play its move.';
+      ? `${nameOf(state.turn)} is thinking.${check}` : 'Waiting for Claude. Ask it in Claude Code to play its move.';
   }
   return `Stockfish is thinking.${check}`;
 }
@@ -238,7 +239,7 @@ function drawSide() {
   $('status').textContent = statusText();
   $('pause').textContent = state.paused ? 'Resume clock' : 'Pause clock';
   $('pause').disabled = Boolean(state.result);
-  $('comment').textContent = state.comment ? `Claude: ${state.comment}` : '';
+  $('comment').textContent = state.comment ? `${nameOf(state.seats.w === 'claude' ? 'w' : 'b')}: ${state.comment}` : '';
   $('comment').hidden = !state.comment;
   const rows = [];
   state.san.forEach((san, i) => {
@@ -259,11 +260,8 @@ function drawSide() {
   $('eloOut').textContent = state.engine.full ? 'unlimited' : $('elo').value;
   $('full').checked = state.engine.full;
   $('elo').disabled = state.engine.full;
-  const lines = Object.entries(state.scores).map(([key, s]) => {
-    const [a, b] = key.split('-');
-    return `<tr><td>${PLAYER[a]} vs ${PLAYER[b]}</td><td>${s[a]} : ${s[b]}${s.draws ? `, ${s.draws} drawn` : ''}</td></tr>`;
-  });
-  $('scores').innerHTML = lines.join('') || '<tr><td>No finished games yet.</td></tr>';
+  const standing = (state.standings ?? []).map((p) => `<tr><td>${p.player}</td><td>${p.wins}</td><td>${p.draws}</td><td>${p.losses}</td><td>${p.points}/${p.games}</td></tr>`);
+  $('scores').innerHTML = standing.length ? `<tr><th>Player</th><th>Won</th><th>Drawn</th><th>Lost</th><th>Score</th></tr>${standing.join('')}` : '<tr><td>No finished games yet.</td></tr>';
 }
 
 function receive(next) {

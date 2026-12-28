@@ -109,7 +109,7 @@ test('records the model per move and per game, and upgrades an older database', 
   assert.deepEqual(m.store.moves(m.game).map((r) => r.model), ['claude-opus-5', null, 'claude-opus-5-6', null, 'claude-opus-5']);
   m.resign('claude');
   assert.equal(m.store.game(m.game).claude_model, 'claude-opus-5, claude-opus-5-6');
-  assert.match(m.store.allPgn(), /White "Claude \(claude-opus-5, claude-opus-5-6; effort low, high; with engine help\)"/);
+  assert.match(m.store.allPgn(), /White "Opus 5, low, with engine"[\s\S]*changed setup/);
   assert.equal(m.store.game(m.game).claude_effort, 'low, high');
   assert.equal(m.store.db.prepare('SELECT losses FROM model_scores').get().losses, 1);
   m.store.db.exec('DROP VIEW model_scores; ALTER TABLE moves DROP COLUMN model; ALTER TABLE games DROP COLUMN claude_model; ALTER TABLE moves DROP COLUMN effort; ALTER TABLE games DROP COLUMN claude_effort');
@@ -117,6 +117,7 @@ test('records the model per move and per game, and upgrades an older database', 
   const old = open(t, m.dir);
   assert.equal(old.store.moves(m.game).length, 5);
   assert.equal(old.store.moves(m.game)[0].model, null);
+  assert.equal(old.standings.length, 0, 'mixed games stay out of the standings');
 });
 
 test('no engine help is enforced, fixed for the tournament and recorded', async (t) => {
@@ -136,7 +137,7 @@ test('no engine help is enforced, fixed for the tournament and recorded', async 
   while (again.game === first) await sleep(1);
   assert.equal(again.help, false);
   assert.equal(again.store.game(first).engine_help, 0);
-  assert.match(again.store.allPgn(), /no engine help\)"/);
+  assert.match(again.store.allPgn(), /"Test 1, max, no engine"/);
   assert.equal(again.store.db.prepare('SELECT engine_help FROM model_scores').get().engine_help, 0);
   again.leaveTournament();
   assert.equal(again.help, true);

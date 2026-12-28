@@ -68,9 +68,10 @@ const routes = {
     return match.claudeView();
   },
   'POST /api/claude/move': async (_, b) => {
-    const made = match.claudeMove({ move: String(b.move), game: b.game, model: b.model, effort: b.effort, comment: b.comment && String(b.comment).slice(0, 280) });
+    const made = match.claudeMove({ move: String(b.move), game: b.game, model: b.model, effort: b.effort, session: b.session, toolUseId: b.toolUseId, client: b.client, comment: b.comment && String(b.comment).slice(0, 280) });
     return { played: made.san, ...match.claudeView() };
   },
+  'POST /api/claude/tokens': async (_, b) => ({ updated: match.recordTokens(b.moves) }),
   'POST /api/claude/search': async (_, b) => match.claudeSearch(b),
   'POST /api/claude/resign': async (_, b) => { match.resign('claude', b); return match.claudeView(); },
 };

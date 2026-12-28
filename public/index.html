@@ -1,0 +1,80 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>chessgambit</title>
+<link rel="icon" href="data:,">
+<link rel="stylesheet" href="/style.css">
+</head>
+<body>
+<main>
+  <section class="table" aria-label="Game">
+    <div class="player" id="top"></div>
+    <div class="row">
+      <div id="bar" role="img" hidden><div id="fill"></div><span id="score"></span></div>
+      <div class="board" id="board" role="group" aria-label="Chess board"></div>
+    </div>
+    <div class="player" id="bottom"></div>
+  </section>
+  <aside>
+    <div class="tabs" role="tablist" aria-label="Panel">
+      <button role="tab" id="tab-game" aria-controls="panel-game" aria-selected="true" type="button">Game</button>
+      <button role="tab" id="tab-cup" aria-controls="panel-cup" aria-selected="false" tabindex="-1" type="button">Tournament</button>
+      <button role="tab" id="tab-new" aria-controls="panel-new" aria-selected="false" tabindex="-1" type="button">New game</button>
+    </div>
+    <p id="error" role="alert" hidden></p>
+
+    <section class="panel" id="panel-game" role="tabpanel" aria-labelledby="tab-game">
+      <p id="status" role="status"></p>
+      <p id="verdict" hidden></p>
+      <ol id="moves" aria-label="Moves" tabindex="0"></ol>
+      <p id="comment" hidden></p>
+      <table id="tally" hidden></table>
+      <label class="check"><input type="checkbox" id="showBar"> Show analysis and move ratings</label>
+      <div class="actions">
+        <button id="flip" type="button">Flip board</button>
+        <button id="pause" type="button">Pause clock</button>
+        <button id="resign" type="button">Resign</button>
+      </div>
+    </section>
+
+    <section class="panel" id="panel-cup" role="tabpanel" aria-labelledby="tab-cup" hidden>
+      <p id="cupText"></p>
+      <table id="cupTable" hidden></table>
+      <button type="button" id="cupButton"></button>
+      <h2>All games</h2>
+      <table id="scores"></table>
+      <a href="/games.pgn" download>Download all games (PGN)</a>
+    </section>
+
+    <section class="panel" id="panel-new" role="tabpanel" aria-labelledby="tab-new" hidden>
+      <p id="locked" hidden>A tournament is running. Leave it to change these.</p>
+      <form id="setup">
+        <div class="seats">
+          <label>White <select name="w"></select></label>
+          <label>Black <select name="b"></select></label>
+        </div>
+        <label>Time per side <select name="time">
+          <option value="5+3">5 min + 3 s a move</option>
+          <option value="10+0">10 min, no added time</option>
+          <option value="15+10">15 min + 10 s a move</option>
+          <option value="30+30">30 min + 30 s a move</option>
+          <option value="60+30">60 min + 30 s a move</option>
+          <option value="none">No limit</option>
+        </select></label>
+        <button type="submit" class="primary">Start new game</button>
+      </form>
+      <fieldset id="engine">
+        <legend>Stockfish strength</legend>
+        <label class="range"><span>Elo <output id="eloOut"></output></span>
+          <input type="range" id="elo" min="1320" max="3190" step="10"></label>
+        <label class="check"><input type="checkbox" id="full"> Full strength, no limit</label>
+      </fieldset>
+    </section>
+  </aside>
+</main>
+<dialog id="promo" aria-label="Choose promotion piece"></dialog>
+<script type="module" src="/app.js"></script>
+</body>
+</html>

@@ -1,0 +1,26 @@
+{
+  "permissions": {
+    "allow": [
+      "mcp__chessgambit__get_state",
+      "mcp__chessgambit__wait_for_turn",
+      "mcp__chessgambit__search",
+      "mcp__chessgambit__make_move"
+    ]
+  },
+  "hooks": {
+    "PreToolUse": [
+      {
+        "matcher": "mcp__chessgambit__make_move",
+        "hooks": [
+          {
+            "type": "command",
+            "command": "node",
+            "args": [
+              "${CLAUDE_PROJECT_DIR}/.claude/hooks/stamp-move.js"
+            ]
+          }
+        ]
+      }
+    ]
+  }
+}

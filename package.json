@@ -1,0 +1,20 @@
+{
+  "name": "chessgambit",
+  "version": "1.0.0",
+  "description": "",
+  "scripts": {
+    "test": "node --disable-warning=ExperimentalWarning --test test/*.test.js",
+    "start": "node --disable-warning=ExperimentalWarning server.js",
+    "build:analysis": "clang++ -O3 -std=c++20 -mcpu=native analysis/think.cpp -o analysis/think"
+  },
+  "keywords": [],
+  "author": "",
+  "license": "ISC",
+  "type": "module",
+  "dependencies": {
+    "@modelcontextprotocol/sdk": "^1.32.3",
+    "chess.js": "^1.4.0",
+    "ws": "^8.23.4",
+    "zod": "^4.6.7"
+  }
+}

@@ -33,7 +33,7 @@ server.registerTool('wait_for_turn', {
 }, ({ seconds }) => call('GET', `/api/claude/wait?ms=${Math.round(seconds * 1000)}`));
 
 server.registerTool('search', {
-  description: 'Run your own search tool on the current position. Returns its best lines, scored in pawns for you. It is not Stockfish. Each run is recorded. Your clock keeps running.',
+  description: 'Run your own search tool on the current position. Returns its best lines, scored in pawns for you. It is not Stockfish. Each run is recorded. Your clock keeps running. Refused when engineHelp is false in the game state.',
   inputSchema: {
     game,
     ms: z.number().int().min(50).max(10000).default(1000).describe('Search time'),

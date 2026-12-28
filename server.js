@@ -51,12 +51,12 @@ function claudeTurn(ms, req) {
 const routes = {
   'POST /api/you/move': async (_, b) => { match.play('you', { from: b.from, to: b.to, promotion: b.promotion }, { game: b.game }); return match.view(); },
   'POST /api/you/resign': async (_, b) => { match.resign('you', b); return match.view(); },
-  'POST /api/new': async (_, b) => { match.newGame(b.seats, b.time); return match.view(); },
+  'POST /api/new': async (_, b) => { match.newGame(b.seats, b.time, b.help); return match.view(); },
   'POST /api/engine': async (_, b) => { match.configureEngine(b); return match.view(); },
   'POST /api/tournament': async (_, b) => {
     const act = { start: 'startTournament', leave: 'leaveTournament', continue: 'continueTournament' }[b.action];
     if (!act) throw Object.assign(new Error('Unknown action'), { status: 400 });
-    match[act](b.time);
+    match[act](b.time, b.help);
     return match.view();
   },
   'POST /api/pause': async (_, b) => { if (b.on) match.pause(); else match.resume(); return match.view(); },

@@ -28,6 +28,7 @@ for (;;) {
   }
   if (s.game >= first + games || !s.claudeColor) break;
   if (s.tournament?.active) { console.log('Tournament games need Claude itself. Stopping.'); break; }
+  if (!s.engineHelp) { console.log('This game allows no engine help. Stopping.'); break; }
   if (!s.claudeToMove) continue;
   const { stdout } = await promisify(execFile)(path('./think'), ['go', String(ms), '1', ...s.uci]);
   const [[, score, move, reply]] = [...stdout.matchAll(/^d\d+ {2}(mate -?\d+|\S+) {2}(\S+)(?: (\S+))?/gm)];

@@ -102,7 +102,7 @@ function plate(el, color) {
   el.className = `player ${color}`;
   el.classList.toggle('on', !state.result && state.turn === color);
   const detail = who === 'stockfish' ? (state.engine.full ? 'Full strength' : `${state.engine.elo} Elo`)
-    : who === 'claude' && state.model ? `${state.model}${state.effort && state.effort !== 'none' ? `, ${state.effort} effort` : ''}`
+    : who === 'claude' && state.model ? `${state.model}${state.effort && state.effort !== 'none' ? `, ${state.effort} effort` : ''}${state.help === false ? ', no engine help' : ''}`
       : color === 'w' ? 'White' : 'Black';
   el.dataset.color = color;
   el.innerHTML = `<span class="avatar ${who}" aria-hidden="true">${PLAYER[who][0]}</span><span class="who"><span class="name"><strong>${PLAYER[who]}</strong><span class="detail">${detail}</span></span>${captured(color)}</span><span class="move"></span><time></time>`;
@@ -214,9 +214,9 @@ function statusText() {
 
 function drawTournament() {
   const t = state.tournament, running = Boolean(t?.active);
-  $('cupText').textContent = !t ? 'Claude plays Stockfish, 10 games at each of 9 levels, 1320 to 2900 Elo. Uses the time per side chosen under New game.'
+  $('cupText').textContent = !t ? 'Claude plays Stockfish, 10 games at each of 9 levels, 1320 to 2900 Elo. Time per side and Claude\'s search engine are set under New game.'
     : t.done ? `Finished. All ${t.total} games are saved.`
-      : running ? `Game ${Math.min(t.played + (state.result ? 0 : 1), t.total)} of ${t.total}, Stockfish at ${state.engine.elo}.`
+      : running ? `Game ${Math.min(t.played + (state.result ? 0 : 1), t.total)} of ${t.total}, Stockfish at ${state.engine.elo}. Claude plays ${t.help === false ? 'without' : 'with'} its search engine.`
         : `Left after ${t.played} of ${t.total} games.`;
   $('cupTable').hidden = !t;
   if (t) $('cupTable').innerHTML = '<tr><th>Elo</th><th>Won</th><th>Drawn</th><th>Lost</th><th>Score</th></tr>'
@@ -272,7 +272,10 @@ function receive(next) {
   receivedAt = Date.now();
   deadline = next.restartIn === null ? null : Date.now() + next.restartIn;
   seenAt = next.claudeSeenAgo === null ? null : Date.now() - next.claudeSeenAgo;
-  if (!prev) $('setup').elements.time.value = next.timeControl;
+  if (!prev) {
+    $('setup').elements.time.value = next.timeControl;
+    $('setup').elements.help.checked = next.helpSetting !== false;
+  }
   const newGame = prev?.game !== next.game;
   if (newGame) {
     manualFlip = false;
@@ -380,7 +383,7 @@ $('resign').onclick = () => { if (confirm('Resign this game?')) post('/api/you/r
 $('setup').onsubmit = (e) => {
   e.preventDefault();
   if (state.san.length && !state.result && !confirm('Abandon the current game? It will not be scored.')) return;
-  post('/api/new', { seats: { w: e.target.elements.w.value, b: e.target.elements.b.value }, time: e.target.elements.time.value });
+  post('/api/new', { seats: { w: e.target.elements.w.value, b: e.target.elements.b.value }, time: e.target.elements.time.value, help: e.target.elements.help.checked });
   openTab(tabs[0]);
 };
 $('elo').oninput = () => { $('eloOut').textContent = $('elo').value; };
@@ -391,7 +394,7 @@ $('cupButton').onclick = () => {
   const running = state.tournament?.active;
   const midGame = state.san.length && !state.result;
   if (midGame && !confirm(running ? 'Leave now? The current game is dropped and replayed when you continue. To take a break, use Pause clock instead.' : 'Abandon the current game? It will not be scored.')) return;
-  post('/api/tournament', { action: running ? 'leave' : state.tournament && !state.tournament.done ? 'continue' : 'start', time: $('setup').elements.time.value });
+  post('/api/tournament', { action: running ? 'leave' : state.tournament && !state.tournament.done ? 'continue' : 'start', time: $('setup').elements.time.value, help: $('setup').elements.help.checked });
 };
 $('showBar').onchange = () => post('/api/bar', { on: $('showBar').checked });
 

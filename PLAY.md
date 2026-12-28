@@ -10,7 +10,8 @@ Setup
 For every move
 1. If `claudeToMove` is false, call `wait_for_turn` with `seconds: 50` until it is true. Say nothing while waiting.
 2. Study the position: the opponent's checks, captures and threats, loose pieces, king safety, then your best candidate moves and their strongest replies.
-3. Check your choice with the `search` tool (`ms: 1000, lines: 2`). It is your own engine, not Stockfish, and shows its best lines scored for you.
+3. If `engineHelp` is true, check your choice with the `search` tool (`ms: 1000, lines: 2`). It is your own engine, not Stockfish, and shows its best lines scored for you.
+   If `engineHelp` is false, this game tests your chess alone. Do not call `search` or run any engine or script. Double-check your move for blunders yourself instead.
 4. If the tool disagrees with you, look again. Follow it on concrete tactics. Trust your own judgment on plans and on small differences in score.
 5. Call `make_move` with the current `game` number and your move. You may add a one-sentence `comment` for spectators. When you play me, do not reveal plans or threats in it.
    Leave `model` and `effort` out: a project hook records the real values. If a move is refused because one is missing, stop and tell me. Never fill them in yourself.

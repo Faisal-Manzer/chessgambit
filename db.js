@@ -75,11 +75,11 @@ CREATE VIEW IF NOT EXISTS tournament_scores AS
 const MODELS = `
 DROP VIEW IF EXISTS model_scores;
 CREATE VIEW model_scores AS
-  SELECT tournament_id, claude_model, claude_effort, stockfish_elo AS elo, COUNT(*) AS played,
+  SELECT tournament_id, claude_model, claude_effort, engine_help, stockfish_elo AS elo, COUNT(*) AS played,
     SUM(winner = 'claude') AS wins, SUM(winner IS NULL) AS draws, SUM(winner = 'stockfish') AS losses,
     SUM(CASE WHEN winner = 'claude' THEN 1.0 WHEN winner IS NULL THEN 0.5 ELSE 0 END) AS points
   FROM games WHERE status = 'finished' AND 'claude' IN (white, black) AND 'stockfish' IN (white, black)
-  GROUP BY tournament_id, claude_model, claude_effort, stockfish_elo;
+  GROUP BY tournament_id, claude_model, claude_effort, engine_help, stockfish_elo;
 CREATE VIEW IF NOT EXISTS move_quality AS
   SELECT g.tournament_id, g.stockfish_elo AS elo, m.player, m.quality, COUNT(*) AS moves,
     ROUND(AVG(m.win_loss), 2) AS avg_win_loss, ROUND(AVG(m.think_ms) / 1000.0, 1) AS avg_seconds
@@ -101,6 +101,8 @@ export class Store {
     this.#addColumn('games', 'claude_effort');
     this.#addColumn('moves', 'quality');
     this.#addColumn('moves', 'win_loss', 'REAL'); // winning chance given away, 0 to 100
+    // Whether Claude could use its search tool. Older games all could.
+    for (const table of ['tournaments', 'games']) this.#addColumn(table, 'engine_help', 'INTEGER NOT NULL DEFAULT 1');
     this.db.exec(MODELS);
   }
   #addColumn(table, column, type = 'TEXT') {
@@ -125,16 +127,16 @@ export class Store {
     this.sql('INSERT INTO settings VALUES (?, ?) ON CONFLICT (key) DO UPDATE SET value = excluded.value').run(key, JSON.stringify(value));
   }
 
-  createTournament({ levels, perLevel, time }) {
-    this.sql(`INSERT INTO tournaments (status, levels, games_per_level, base_ms, increment_ms, created_at)
-      VALUES ('running', ?, ?, ?, ?, ?)`).run(JSON.stringify(levels), perLevel, time?.base ?? null, time?.inc ?? null, now());
+  createTournament({ levels, perLevel, time, help }) {
+    this.sql(`INSERT INTO tournaments (status, levels, games_per_level, base_ms, increment_ms, engine_help, created_at)
+      VALUES ('running', ?, ?, ?, ?, ?, ?)`).run(JSON.stringify(levels), perLevel, time?.base ?? null, time?.inc ?? null, Number(help), now());
   }
   tournament() {
     const t = this.sql('SELECT * FROM tournaments ORDER BY id DESC LIMIT 1').get();
     if (!t) return null;
     const { played } = this.sql("SELECT COUNT(*) AS played FROM games WHERE tournament_id = ? AND status = 'finished'").get(t.id);
     return {
-      id: t.id, status: t.status, levels: JSON.parse(t.levels), perLevel: t.games_per_level, played,
+      id: t.id, status: t.status, levels: JSON.parse(t.levels), perLevel: t.games_per_level, played, help: Boolean(t.engine_help),
       time: t.base_ms === null ? null : { base: t.base_ms, inc: t.increment_ms },
     };
   }
@@ -145,8 +147,8 @@ export class Store {
 
   createGame(g) {
     return Number(this.sql(`INSERT INTO games
-      (tournament_id, tournament_game, white, black, stockfish_elo, stockfish_move_ms, base_ms, increment_ms, white_clock_ms, black_clock_ms, status, started_at)
-      VALUES (:tournament, :number, :white, :black, :elo, :engineMs, :base, :inc, :base, :base, 'playing', :at)`)
+      (tournament_id, tournament_game, white, black, stockfish_elo, stockfish_move_ms, base_ms, increment_ms, white_clock_ms, black_clock_ms, engine_help, status, started_at)
+      VALUES (:tournament, :number, :white, :black, :elo, :engineMs, :base, :inc, :base, :base, :help, 'playing', :at)`)
       .run({ ...g, at: now() }).lastInsertRowid);
   }
   unfinishedGame() { return this.sql("SELECT * FROM games WHERE status = 'playing' ORDER BY id DESC LIMIT 1").get(); }

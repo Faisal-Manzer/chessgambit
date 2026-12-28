@@ -58,7 +58,7 @@ function buildPgn(game, moves, positions, result, reason) {
   }
   const label = (p) => {
     if (p === 'stockfish') return `Stockfish (${game.stockfish_elo ?? 'full strength'})`;
-    return p === 'claude' && game.claude_model ? `Claude (${game.claude_model}; effort ${game.claude_effort ?? 'unknown'})` : NAMES[p];
+    return p === 'claude' && game.claude_model ? `Claude (${game.claude_model}; effort ${game.claude_effort ?? 'unknown'}; ${game.engine_help ? 'with' : 'no'} engine help)` : NAMES[p];
   };
   for (const [k, v] of Object.entries({
     Event: game.tournament_id ? `chessgambit tournament ${game.tournament_id}` : 'chessgambit',
@@ -85,6 +85,7 @@ export class Match extends EventEmitter {
     this.engineSettings = this.store.setting('engine', { elo: ELO.min, full: false, ms: 1000 });
     this.time = this.store.setting('time', DEFAULT_TIME);
     this.bar = this.store.setting('bar', true);
+    this.helpSetting = this.store.setting('help', true);
     this.claudeSeen = 0;
     this.engineRun = 0;
     this.liveJobs = [];
@@ -132,13 +133,14 @@ export class Match extends EventEmitter {
       this.engineSettings = { ...this.engineSettings, elo: next.elo, full: false };
     }
     const time = next ? this.tournament.time : this.time;
+    this.help = next ? this.tournament.help : this.helpSetting;
     this.clock = time && { w: time.base, b: time.base, ...time };
     this.store.set('seats', this.seats);
     this.store.set('engine', this.engineSettings);
     const { w, b } = this.seats;
     this.game = this.store.createGame({
       tournament: next ? this.tournament.id : null, number: next?.number ?? null, white: w, black: b,
-      ...this.engineColumns(), base: time?.base ?? null, inc: time?.inc ?? null,
+      ...this.engineColumns(), base: time?.base ?? null, inc: time?.inc ?? null, help: Number(this.help),
     });
     this.changed();
   }
@@ -153,6 +155,7 @@ export class Match extends EventEmitter {
   restore(g) {
     this.reset();
     this.game = g.id;
+    this.help = Boolean(g.engine_help);
     this.seats = { w: g.white, b: g.black };
     this.clock = g.base_ms === null ? null : { w: g.white_clock_ms, b: g.black_clock_ms, base: g.base_ms, inc: g.increment_ms };
     for (const m of this.store.moves(g.id)) {
@@ -323,6 +326,7 @@ export class Match extends EventEmitter {
   // Claude's own search tool on the current position, kept for later analysis.
   async claudeSearch({ game, ms = 1000, lines = 2 }) {
     this.guard('claude', game);
+    if (!this.help) throw fail('No engine help in this game. Work the position out yourself and call make_move.', 403);
     if (!(ms >= 50 && ms <= 10_000) || !(lines >= 1 && lines <= 5)) throw fail('Use 50 to 10000 ms and 1 to 5 lines.', 400);
     const { game: id } = this, ply = this.times.length + 1;
     const uci = this.chess.history({ verbose: true }).map((m) => m.lan);
@@ -417,18 +421,26 @@ export class Match extends EventEmitter {
     this.store.set('time', this.time);
   }
 
-  newGame(seats, time) {
+  setHelp(on) {
+    if (on === undefined) return;
+    this.helpSetting = Boolean(on);
+    this.store.set('help', this.helpSetting);
+  }
+
+  newGame(seats, time, help) {
     this.notInTournament();
     if (seats && !(PLAYERS.includes(seats.w) && PLAYERS.includes(seats.b))) throw fail('Unknown player.', 400);
     this.setTime(time);
+    this.setHelp(help);
     if (seats) this.seats = { w: seats.w, b: seats.b };
     this.begin();
   }
 
-  startTournament(time) {
+  startTournament(time, help) {
     if (this.tournament && this.tournament.status !== 'finished') throw fail('A tournament is unfinished. Continue it instead.');
     this.setTime(time);
-    this.store.createTournament({ levels: LEVELS, perLevel: PER_LEVEL, time: this.time });
+    this.setHelp(help);
+    this.store.createTournament({ levels: LEVELS, perLevel: PER_LEVEL, time: this.time, help: this.helpSetting });
     this.refresh();
     this.begin();
   }
@@ -483,7 +495,7 @@ export class Match extends EventEmitter {
     const rows = new Map(this.store.tournamentScores(t.id).map((r) => [r.elo, r]));
     const done = t.status === 'finished';
     return {
-      id: t.id, active: t.status === 'running', done, played: t.played, total: t.levels.length * t.perLevel,
+      id: t.id, active: t.status === 'running', done, help: t.help, played: t.played, total: t.levels.length * t.perLevel,
       current: done ? null : this.pairing().elo,
       levels: t.levels.map((elo) => {
         const { wins = 0, draws = 0, losses = 0, points = 0, played = 0 } = rows.get(elo) ?? {};
@@ -507,6 +519,7 @@ export class Match extends EventEmitter {
         whiteSecondsLeft: secs(this.left('w')), blackSecondsLeft: secs(this.left('b')),
         incrementSeconds: this.clock.inc / 1000, running: this.live() && !this.paused && !this.result,
       } : 'no limit',
+      engineHelp: this.help,
       secondsUsedThisMove: secs(this.elapsed()),
       fen: this.chess.fen(), board: this.chess.ascii(),
       san: this.chess.history(), uci: this.chess.history({ verbose: true }).map((m) => m.lan),
@@ -532,6 +545,7 @@ export class Match extends EventEmitter {
       legal: this.toMove() === 'you'
         ? this.chess.moves({ verbose: true }).map(({ from, to, promotion }) => ({ from, to, promotion })) : [],
       result: this.result, restartIn: this.restartAt ? Math.max(0, this.restartAt - Date.now()) : null,
+      help: this.help, helpSetting: this.helpSetting,
       paused: this.paused, turnMs: this.elapsed(), ticking: this.turnAt !== null,
       clock: this.clock && { w: this.left('w'), b: this.left('b'), live: this.live() },
       timeControl: this.time ? `${this.time.base / 60_000}+${this.time.inc / 1000}` : 'none',

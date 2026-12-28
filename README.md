@@ -24,3 +24,7 @@ Example queries:
 
     sqlite3 data/chess.db "SELECT * FROM tournament_scores"
     sqlite3 data/chess.db "SELECT ply, san, think_ms, clock_ms, eval_cp, model, effort FROM moves WHERE game_id = 1"
+
+## License
+
+MIT, see `LICENSE`. Stockfish is installed separately and is licensed under GPL-3.0.

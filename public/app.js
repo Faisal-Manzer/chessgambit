@@ -215,20 +215,25 @@ function statusText() {
   return `Stockfish is thinking.${check}`;
 }
 
+const escape = (text) => { const el = document.createElement('i'); el.textContent = text; return el.innerHTML; };
 function drawTournament() {
   const t = state.tournament, running = Boolean(t?.active);
-  $('cupText').textContent = !t ? 'Claude plays Stockfish, 10 games at each of 9 levels, 1320 to 2900 Elo. Time per side and Claude\'s search engine are set under New game.'
-    : t.done ? `Finished. All ${t.total} games are saved.`
-      : running ? `Game ${Math.min(t.played + (state.result ? 0 : 1), t.total)} of ${t.total}, Stockfish at ${state.engine.elo}. Claude plays ${t.help === false ? 'without' : 'with'} its search engine.`
-        : `Left after ${t.played} of ${t.total} games.`;
+  const player = t?.model ? ` Played by ${t.model}, ${t.effort} effort.` : '';
+  $('cupText').textContent = !t ? 'Claude plays Stockfish at each level in turn, swapping colors every game.'
+    : t.done ? `${t.name} (#${t.id}): finished, ${t.total} games.${player}`
+      : running ? `${t.name} (#${t.id}): game ${Math.min(t.played + (state.result ? 0 : 1), t.total)} of ${t.total}, Stockfish at ${t.current === 'full' ? 'full strength' : t.current}. Claude plays ${t.help === false ? 'without' : 'with'} its search engine.${player}`
+        : `${t.name} (#${t.id}): left after ${t.played} of ${t.total} games.${player}`;
   $('cupTable').hidden = !t;
   if (t) $('cupTable').innerHTML = '<tr><th>Elo</th><th>Won</th><th>Drawn</th><th>Lost</th><th>Score</th></tr>'
-    + t.levels.map((l) => `<tr class="${running && l.elo === t.current ? 'now' : ''}"><td>${l.elo}</td><td>${l.wins}</td><td>${l.draws}</td><td>${l.losses}</td><td>${l.points}/${l.played}</td></tr>`).join('');
-  $('cupButton').textContent = running ? 'Leave tournament' : t && !t.done ? 'Continue tournament' : 'Start tournament';
+    + t.levels.map((l) => `<tr class="${running && l.elo === t.current ? 'now' : ''}"><td>${l.elo === 'full' ? 'Full strength' : l.elo}</td><td>${l.wins}</td><td>${l.draws}</td><td>${l.losses}</td><td>${l.points}/${l.played}</td></tr>`).join('');
+  $('cupButton').hidden = !running;
+  $('cupForm').hidden = running;
+  const list = state.tournaments ?? [];
+  const listHtml = list.length ? '<tr><th>Name</th><th>Played</th><th>Points</th><th></th></tr>' + list.map((x) => `<tr><td>${escape(x.name)} <small>#${x.id}</small></td><td>${x.played}/${x.total}</td><td>${x.points}</td><td>${x.status === 'paused' && !running ? `<button type="button" data-continue="${x.id}">Continue</button>` : x.played ? `<a href="/games.pgn?tournament=${x.id}" download>PGN</a>` : ''}</td></tr>`).join('') : '<tr><td>None yet.</td></tr>';
+  if ($('cupList').dataset.html !== listHtml) $('cupList').innerHTML = $('cupList').dataset.html = listHtml;
   for (const el of $('setup').elements) el.disabled = running;
   $('engine').disabled = running;
   $('locked').hidden = !running;
-  $('cupButton').classList.toggle('primary', !running);
 }
 
 function drawSide() {
@@ -278,6 +283,11 @@ function receive(next) {
   if (!prev) {
     $('setup').elements.time.value = next.timeControl;
     $('setup').elements.help.checked = next.helpSetting !== false;
+    const cup = $('cupForm').elements;
+    cup.time.innerHTML = $('setup').elements.time.innerHTML;
+    cup.time.value = '5+0';
+    cup.levels.value = next.defaults.levels.join(', ');
+    cup.perLevel.value = next.defaults.perLevel;
   }
   const newGame = prev?.game !== next.game;
   if (newGame) {
@@ -393,11 +403,24 @@ $('elo').oninput = () => { $('eloOut').textContent = $('elo').value; };
 $('elo').onchange = () => post('/api/engine', { elo: +$('elo').value });
 $('full').onchange = () => post('/api/engine', { full: $('full').checked });
 
+const midGame = () => state.san.length && !state.result;
 $('cupButton').onclick = () => {
-  const running = state.tournament?.active;
-  const midGame = state.san.length && !state.result;
-  if (midGame && !confirm(running ? 'Leave now? The current game is dropped and replayed when you continue. To take a break, use Pause clock instead.' : 'Abandon the current game? It will not be scored.')) return;
-  post('/api/tournament', { action: running ? 'leave' : state.tournament && !state.tournament.done ? 'continue' : 'start', time: $('setup').elements.time.value, help: $('setup').elements.help.checked });
+  if (midGame() && !confirm('Leave now? The current game is dropped and replayed when you continue. To take a break, use Pause clock instead.')) return;
+  post('/api/tournament', { action: 'leave' });
+};
+const dropOk = () => !midGame() || confirm('Abandon the current game? It will not be scored.');
+$('cupForm').onsubmit = (e) => {
+  e.preventDefault();
+  if (!dropOk()) return;
+  const { name, levels, perLevel, time, help } = e.target.elements;
+  post('/api/tournament', {
+    action: 'start', name: name.value, perLevel: +perLevel.value, time: time.value, help: help.checked,
+    levels: levels.value.split(/[\s,]+/).filter(Boolean).map((l) => (/^\d+$/.test(l) ? +l : l.toLowerCase())),
+  });
+};
+$('cupList').onclick = (e) => {
+  const id = e.target.closest('[data-continue]')?.dataset.continue;
+  if (id && dropOk()) post('/api/tournament', { action: 'continue', id: +id });
 };
 $('showBar').onchange = () => post('/api/bar', { on: $('showBar').checked });
 

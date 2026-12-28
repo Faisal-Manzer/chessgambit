@@ -62,6 +62,31 @@ server.registerTool('resign', {
   description: 'Resign the current game.', inputSchema: { game },
 }, (args) => call('POST', '/api/claude/resign', args));
 
+server.registerTool('resume_game', {
+  description: 'Restart a paused clock and return the state. Call it once when you begin a session or the user tells you to continue. If the game is paused while you are playing, the user did it: keep waiting instead.',
+  inputSchema: {},
+}, () => call('POST', '/api/claude/resume', {}));
+
+server.registerTool('list_tournaments', {
+  description: 'All tournaments: id, name, player, status, games played and points.', inputSchema: {},
+}, () => call('GET', '/api/claude/tournaments'));
+
+server.registerTool('start_tournament', {
+  description: 'Start a tournament of Claude against Stockfish. Only when the user asks. Any unfinished game outside a tournament is dropped.',
+  inputSchema: {
+    name: z.string().max(60).describe('Such as fable-max'),
+    levels: z.array(z.union([z.number().int(), z.literal('full')])).optional().describe('Stockfish Elo levels in playing order, 1320 to 3190, or "full" for full strength. Leave out for the standard list'),
+    perLevel: z.number().int().min(1).max(100).default(10).describe('Games per level'),
+    time: z.string().default('5+0').describe('Minutes plus seconds added per move, such as 5+0 or 10+0, or none'),
+    help: z.boolean().default(false).describe('Whether Claude may use its search tool'),
+  },
+}, (args) => call('POST', '/api/claude/tournament', { action: 'start', ...args }));
+
+server.registerTool('continue_tournament', {
+  description: 'Continue a tournament the user left. Only when the user asks.',
+  inputSchema: { id: z.number().int().describe('From list_tournaments') },
+}, (args) => call('POST', '/api/claude/tournament', { action: 'continue', ...args }));
+
 const seat = z.enum(['human', 'claude', 'stockfish']);
 server.registerTool('new_game', {
   description: 'Abandon the current game without scoring it and start another. Only when the user asks.',

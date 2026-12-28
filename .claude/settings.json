@@ -4,7 +4,11 @@
       "mcp__chessgambit__get_state",
       "mcp__chessgambit__wait_for_turn",
       "mcp__chessgambit__search",
-      "mcp__chessgambit__make_move"
+      "mcp__chessgambit__make_move",
+      "mcp__chessgambit__resume_game",
+      "mcp__chessgambit__list_tournaments",
+      "mcp__chessgambit__start_tournament",
+      "mcp__chessgambit__continue_tournament"
     ]
   },
   "hooks": {
@@ -47,6 +51,39 @@
               "${CLAUDE_PROJECT_DIR}/.claude/hooks/record-tokens.js"
             ],
             "async": true
+          },
+          {
+            "type": "command",
+            "command": "node",
+            "args": [
+              "${CLAUDE_PROJECT_DIR}/.claude/hooks/pause-on-stop.js"
+            ]
+          }
+        ]
+      }
+    ],
+    "StopFailure": [
+      {
+        "hooks": [
+          {
+            "type": "command",
+            "command": "node",
+            "args": [
+              "${CLAUDE_PROJECT_DIR}/.claude/hooks/pause-on-stop.js"
+            ]
+          }
+        ]
+      }
+    ],
+    "SessionEnd": [
+      {
+        "hooks": [
+          {
+            "type": "command",
+            "command": "node",
+            "args": [
+              "${CLAUDE_PROJECT_DIR}/.claude/hooks/pause-on-stop.js"
+            ]
           }
         ]
       }

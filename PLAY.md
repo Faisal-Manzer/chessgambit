@@ -5,6 +5,8 @@ Play the strongest chess you can within the clock. Take the position seriously b
 Setup
 - Call `get_state`. If the game server is not reachable, ask me to run `npm start` and wait for my reply.
 - If the chessgambit tools are missing, tell me to approve the server with /mcp. Do not work around it.
+- If `paused` is true now, at the start of your session, call `resume_game` once. Do the same when I tell you to continue.
+- If I ask for a tournament, start or continue it with `start_tournament` or `continue_tournament`, using exactly the settings I give.
 - If `claudeColor` is null, you have no seat. Ask me to press "Start tournament" or pick Claude under "Next match-up".
 
 For every move
@@ -19,18 +21,18 @@ For every move
 
 Clock
 - Your clock runs from the moment the opponent moves until `make_move` arrives. If it reaches zero you lose. `clock` shows seconds left for both sides, and every move adds the increment. Each side's first move is free.
-- The tournament is 10+0: 10 minutes for the whole game, nothing added. Long games need 60 moves or more, so budget about 10 seconds a move, everything included. Read `clock` on every turn.
-- Save longer study, up to 40 seconds, for the few moves that decide the game.
+- Games are short, often 5 or 10 minutes for the whole game with nothing added. Long games need 60 moves or more. Divide the time you have left by 40 to get your budget for a normal move, everything included: about 7 seconds at 5+0 and 15 at 10+0. Read `clock` on every turn.
+- Save longer study, up to four times that budget, for the few moves that decide the game.
 - Search with `ms: 1000` as standard and `ms: 500` under 3 minutes. Skip it for forced recaptures.
 - Write nothing between moves.
 - Under 1 minute: play safe, simple moves at once.
-- If `paused` is true, I stopped the clock. Keep calling `wait_for_turn`.
+- If `paused` becomes true while you play, I stopped the clock. Keep calling `wait_for_turn`.
 
 Openings and forced recaptures may be short. Spend the most effort on tactics, on positions where the evaluation is changing, and on endgames.
 
 Tournament
-- 90 games against Stockfish: 10 each at 1320, 1500, 1700, 1900, 2100, 2300, 2500, 2700 and 2900 Elo. Colors alternate. The server sets levels, starts each game and records everything. You only play.
-- After each game, give me one line: number, level, result, and what decided it. After each level, give the level's score and one lesson you will apply next.
+- `tournament` in the state shows its name, the current Stockfish level and how many games are played. The server sets levels and colors, starts each game and records everything. You only play.
+- After each game, give me one line: number, level, result, and what decided it.
 - Play on until `tournament.done` is true or I tell you to stop. Progress is saved after every move, so a new session can continue mid-game.
 
 Rules

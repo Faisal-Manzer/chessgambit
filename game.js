@@ -13,8 +13,8 @@ import { describe, modelName } from './players.js';
 
 export const PLAYERS = ['you', 'claude', 'stockfish'];
 export const ELO = { min: 1320, max: 3190 };
-// Stockfish's Elo limiter starts at 1320, so the 1300 level is played at 1320.
-export const LEVELS = [1320, 1500, 1700, 1900, 2100, 2300, 2500, 2700, 2900];
+// Stockfish's Elo setting ends at 3190. 'full' is no limit at all.
+export const LEVELS = [1400, 1600, 1800, 2000, 2200, 2300, 2400, 2500, 2700, 2900, 3100, 'full'];
 export const PER_LEVEL = 10;
 const ANALYSIS_MS = 700;
 const THINK = fileURLToPath(new URL('./analysis/think', import.meta.url));
@@ -30,6 +30,15 @@ export function parseTime(text) {
   const [, min, sec] = /^(\d{1,3})\+(\d{1,3})$/.exec(text) ?? [];
   if (!min || +min < 1 || +min > 180 || +sec > 180) throw fail('Time must look like 30+30, or none.', 400);
   return { base: min * 60_000, inc: sec * 1000 };
+}
+
+function tournamentPlan({ name, levels = LEVELS, perLevel = PER_LEVEL }) {
+  if (!Array.isArray(levels) || !levels.length || levels.length > 40) throw fail('Give 1 to 40 levels.', 400);
+  for (const l of levels) if (l !== 'full' && !(Number.isInteger(l) && l >= ELO.min && l <= ELO.max))
+    throw fail(`Level ${l} is not possible. Stockfish can be set from ${ELO.min} to ${ELO.max}; above that, use "full" for full strength.`, 400);
+  if (new Set(levels).size !== levels.length) throw fail('Each level can appear only once.', 400);
+  if (!Number.isInteger(perLevel) || perLevel < 1 || perLevel > 100) throw fail('Games per level must be 1 to 100.', 400);
+  return { name: String(name ?? '').trim().slice(0, 60) || null, levels, perLevel };
 }
 
 const hms = (ms) => {
@@ -73,7 +82,7 @@ function buildPgn(game, moves, positions, result, reason, players) {
   }
   const label = (p) => NAMES[p];
   for (const [k, v] of Object.entries({
-    Event: game.tournament_id ? `chessgambit tournament ${game.tournament_id}` : 'chessgambit',
+    Event: game.tournament_id ? `${game.tournament_name ?? 'chessgambit tournament'} (#${game.tournament_id})` : 'chessgambit',
     Date: game.started_at.slice(0, 10).replaceAll('-', '.'),
     Round: String(game.tournament_game ?? game.id),
     White: players.w?.name ?? label(game.white), Black: players.b?.name ?? label(game.black), Result: result,
@@ -114,7 +123,8 @@ export class Match extends EventEmitter {
 
   // Cached copies of what the database knows about finished games.
   refresh() {
-    this.tournament = this.store.tournament();
+    this.tournament = this.store.tournament(this.store.setting('tournament', null));
+    this.tournaments = this.store.tournaments();
     this.scores = this.store.scores();
     this.lastGame = this.store.lastGame() ?? null;
     this.standings = this.store.standings();
@@ -136,7 +146,7 @@ export class Match extends EventEmitter {
     this.engine.stop();
     this.chess = new Chess();
     Object.assign(this, {
-      result: null, restartAt: null, comment: null, model: null, effort: null, tokens: null, eval: null, error: null,
+      result: null, restartAt: null, comment: null, session: null, model: null, effort: null, tokens: null, eval: null, error: null,
       illegal: 0, times: [], quality: [], accuracy: [], paused: false, spent: 0, turnAt: Date.now(),
     });
   }
@@ -150,7 +160,7 @@ export class Match extends EventEmitter {
     const next = this.running() ? this.pairing() : null;
     if (next) {
       this.seats = next.seats;
-      this.engineSettings = { ...this.engineSettings, elo: next.elo, full: false };
+      this.engineSettings = { ...this.engineSettings, ...(next.elo === 'full' ? { full: true } : { elo: next.elo, full: false }) };
     }
     const time = next ? this.tournament.time : this.time;
     this.help = next ? this.tournament.help : this.helpSetting;
@@ -213,6 +223,7 @@ export class Match extends EventEmitter {
       if (m.player === 'claude') {
         this.comment = m.comment;
         this.model = m.model;
+        this.session = m.session_id;
         this.effort = m.effort;
       }
     }
@@ -246,7 +257,7 @@ export class Match extends EventEmitter {
     const bare = this.chess.board().flat().filter((p) => p?.color === winner).length === 1;
     this.finish(bare ? null : winner, bare ? 'timeout against a bare king' : 'timeout');
   }
-  pause() {
+  pause(why = null) {
     if (this.result) throw fail('This game is over.');
     if (this.paused) return;
     this.spent = this.elapsed();
@@ -256,12 +267,21 @@ export class Match extends EventEmitter {
     this.engine.stop();
     clearTimeout(this.flag);
     this.store.setTurn(this.game, this.spent);
-    this.store.event(this.game, this.times.length, 'paused', { turnMs: this.spent, clock: this.clock });
+    this.store.event(this.game, this.times.length, 'paused', { turnMs: this.spent, clock: this.clock, why });
     this.emit('change');
+  }
+  // A Claude session went away. Only the one playing this game matters.
+  sessionStopped({ session, why }) {
+    if (!session || session !== this.session || this.paused || this.result) return { paused: false };
+    this.pause(`Claude session stopped: ${String(why).slice(0, 80)}`);
+    this.error = `Claude's session stopped (${String(why).slice(0, 80)}), so the clock is paused.`;
+    this.emit('change');
+    return { paused: true };
   }
   resume() {
     if (!this.paused) return;
     this.paused = false;
+    this.error = null;
     this.store.event(this.game, this.times.length, 'resumed');
     this.turnAt = Date.now();
     this.changed();
@@ -390,7 +410,26 @@ export class Match extends EventEmitter {
       throw fail('Give your exact model ID in model, such as claude-opus-5-6. The move was not played.', 422);
     if (!/^(low|medium|high|xhigh|max|none)$/.test(effort))
       throw fail('Effort level missing. The project hook in .claude/settings.json adds it. Ask the user to restart Claude Code in this folder and check /hooks. The move was not played.', 422);
-    return this.play('claude', move, { game, comment, model, effort, session, toolUseId, client });
+    this.checkPlayer(model, effort);
+    const made = this.play('claude', move, { game, comment, model, effort, session, toolUseId, client });
+    this.session = session;
+    return made;
+  }
+
+  // One tournament, one player: the first move decides model and effort for all its games.
+  checkPlayer(model, effort) {
+    const t = this.running() && this.tournament;
+    if (!t) return;
+    if (!t.model) {
+      this.store.tournamentPlayer(t.id, model, effort);
+      Object.assign(t, { model, effort });
+      this.tournaments = this.store.tournaments();
+    } else if (t.model !== model || t.effort !== effort) {
+      this.pause('wrong model or effort');
+      this.error = `"${t.name}" is played by ${t.model} at ${t.effort} effort, not ${model} at ${effort}. Paused. Start Claude with that setup, then resume.`;
+      this.emit('change');
+      throw fail(`${this.error} The move was not played. Stop and tell the user.`);
+    }
   }
 
   // Claude's own search tool on the current position, kept for later analysis.
@@ -509,11 +548,12 @@ export class Match extends EventEmitter {
     this.begin();
   }
 
-  startTournament(time, help) {
-    if (this.tournament && this.tournament.status !== 'finished') throw fail('A tournament is unfinished. Continue it instead.');
+  startTournament({ name, levels, perLevel, time, help } = {}) {
+    this.notInTournament();
+    const plan = tournamentPlan({ name, levels, perLevel });
     this.setTime(time);
     this.setHelp(help);
-    this.store.createTournament({ levels: LEVELS, perLevel: PER_LEVEL, time: this.time, help: this.helpSetting });
+    this.store.set('tournament', this.store.createTournament({ ...plan, time: this.time, help: this.helpSetting }));
     this.refresh();
     this.begin();
   }
@@ -525,9 +565,11 @@ export class Match extends EventEmitter {
     this.begin();
   }
 
-  continueTournament() {
-    if (this.tournament?.status !== 'paused') throw fail('No tournament to continue.');
-    this.store.tournamentStatus(this.tournament.id, 'running');
+  continueTournament({ id = this.tournament?.id } = {}) {
+    this.notInTournament();
+    if (id === undefined || this.store.tournament(id)?.status !== 'paused') throw fail('No such unfinished tournament.');
+    this.store.set('tournament', id);
+    this.store.tournamentStatus(id, 'running');
     this.refresh();
     this.begin();
   }
@@ -568,10 +610,10 @@ export class Match extends EventEmitter {
   tournamentView() {
     const t = this.tournament;
     if (!t) return null;
-    const rows = new Map(this.store.tournamentScores(t.id).map((r) => [r.elo, r]));
+    const rows = new Map(this.store.tournamentScores(t.id).map((r) => [r.elo ?? 'full', r]));
     const done = t.status === 'finished';
     return {
-      id: t.id, active: t.status === 'running', done, help: t.help, played: t.played, total: t.levels.length * t.perLevel,
+      id: t.id, name: t.name, model: t.model, effort: t.effort, active: t.status === 'running', done, help: t.help, played: t.played, total: t.levels.length * t.perLevel,
       current: done ? null : this.pairing().elo,
       levels: t.levels.map((elo) => {
         const { wins = 0, draws = 0, losses = 0, points = 0, played = 0 } = rows.get(elo) ?? {};
@@ -603,7 +645,7 @@ export class Match extends EventEmitter {
       lastGame: g && { game: g.id, tournamentGame: g.tournament_game, white: human(g.white), black: human(g.black), stockfishElo: g.stockfish_elo, result: g.result, reason: g.reason },
       illegalAttempts: this.illegal, stockfish: this.engineSettings,
       scores: Object.fromEntries(Object.entries(this.scores).map(([k, s]) => [human(k), rename(s)])),
-      tournament: this.tournamentView(),
+      tournament: (({ levels, ...t } = {}) => (t.id ? t : null))(this.tournamentView() ?? {}),
     };
   }
 
@@ -631,7 +673,8 @@ export class Match extends EventEmitter {
       paused: this.paused, turnMs: this.elapsed(), ticking: this.turnAt !== null,
       clock: this.clock && { w: this.left('w'), b: this.left('b'), live: this.live() },
       timeControl: this.time ? `${this.time.base / 60_000}+${this.time.inc / 1000}` : 'none',
-      tournament: this.tournamentView(),
+      tournament: this.tournamentView(), tournaments: this.tournaments,
+      defaults: { levels: LEVELS, perLevel: PER_LEVEL },
       bar: this.bar, eval: this.eval,
       scores: this.scores, engine: this.engineSettings, comment: this.comment, model: this.model, effort: this.effort, error: this.error,
       tokens: this.tokens, illegal: this.illegal, claudeSeenAgo: this.claudeSeen ? Date.now() - this.claudeSeen : null,

@@ -150,6 +150,7 @@ export class Store {
     this.#addColumn('moves', 'win_loss', 'REAL'); // winning chance given away, 0 to 100
     // Whether Claude could use its search tool. Older games all could.
     for (const table of ['tournaments', 'games']) this.#addColumn(table, 'engine_help', 'INTEGER NOT NULL DEFAULT 1');
+    for (const c of ['name', 'claude_model', 'claude_effort']) this.#addColumn('tournaments', c); // the setup is fixed by Claude's first move
     this.#addColumn('moves', 'accuracy', 'REAL'); // 0 to 100
     for (const c of ['fen', 'phase', 'history']) this.#addColumn('positions', c); // history: JSON, first choice at each depth
     for (const c of ['material_white', 'material_black', 'legal_moves', 'in_check']) this.#addColumn('positions', c, 'INTEGER');
@@ -228,19 +229,28 @@ export class Store {
     this.sql('INSERT INTO settings VALUES (?, ?) ON CONFLICT (key) DO UPDATE SET value = excluded.value').run(key, JSON.stringify(value));
   }
 
-  createTournament({ levels, perLevel, time, help }) {
-    this.sql(`INSERT INTO tournaments (status, levels, games_per_level, base_ms, increment_ms, engine_help, created_at)
-      VALUES ('running', ?, ?, ?, ?, ?, ?)`).run(JSON.stringify(levels), perLevel, time?.base ?? null, time?.inc ?? null, Number(help), now());
+  createTournament({ name, levels, perLevel, time, help }) {
+    return Number(this.sql(`INSERT INTO tournaments (status, name, levels, games_per_level, base_ms, increment_ms, engine_help, created_at)
+      VALUES ('running', ?, ?, ?, ?, ?, ?, ?)`).run(name, JSON.stringify(levels), perLevel, time?.base ?? null, time?.inc ?? null, Number(help), now()).lastInsertRowid);
   }
-  tournament() {
-    const t = this.sql('SELECT * FROM tournaments ORDER BY id DESC LIMIT 1').get();
+  // Without an id: the latest one.
+  tournament(id = null) {
+    const t = this.sql('SELECT * FROM tournaments WHERE :id IS NULL OR id = :id ORDER BY id DESC LIMIT 1').get({ id });
     if (!t) return null;
     const { played } = this.sql("SELECT COUNT(*) AS played FROM games WHERE tournament_id = ? AND status = 'finished'").get(t.id);
     return {
-      id: t.id, status: t.status, levels: JSON.parse(t.levels), perLevel: t.games_per_level, played, help: Boolean(t.engine_help),
+      id: t.id, name: t.name ?? `Tournament ${t.id}`, model: t.claude_model, effort: t.claude_effort, status: t.status, levels: JSON.parse(t.levels), perLevel: t.games_per_level, played, help: Boolean(t.engine_help),
       time: t.base_ms === null ? null : { base: t.base_ms, inc: t.increment_ms },
     };
   }
+  tournaments() {
+    return this.sql('SELECT id FROM tournaments ORDER BY id DESC').all().map(({ id }) => {
+      const { levels, perLevel, ...t } = this.tournament(id);
+      const { points } = this.sql('SELECT COALESCE(SUM(points), 0) AS points FROM tournament_scores WHERE tournament_id = ?').get(id);
+      return { ...t, total: levels.length * perLevel, points };
+    });
+  }
+  tournamentPlayer(id, model, effort) { this.sql('UPDATE tournaments SET claude_model = ?, claude_effort = ? WHERE id = ?').run(model, effort, id); }
   tournamentStatus(id, status) {
     this.sql('UPDATE tournaments SET status = ?, finished_at = ? WHERE id = ?').run(status, status === 'finished' ? now() : null, id);
   }
@@ -253,7 +263,7 @@ export class Store {
       .run({ ...g, at: now() }).lastInsertRowid);
   }
   unfinishedGame() { return this.sql("SELECT * FROM games WHERE status = 'playing' ORDER BY id DESC LIMIT 1").get(); }
-  game(id) { return this.sql('SELECT * FROM games WHERE id = ?').get(id); }
+  game(id) { return this.sql('SELECT g.*, t.name AS tournament_name FROM games g LEFT JOIN tournaments t ON t.id = g.tournament_id WHERE g.id = ?').get(id); }
   moves(id) { return this.sql('SELECT * FROM moves WHERE game_id = ? ORDER BY ply').all(id); }
   setTurn(id, ms) { this.sql('UPDATE games SET turn_ms = ? WHERE id = ?').run(ms, id); }
   // The strength may change mid-game outside tournaments; keep what the game ended with.
@@ -335,6 +345,8 @@ export class Store {
     }
     return out;
   }
-  allPgn() { return this.sql("SELECT pgn FROM games WHERE status = 'finished' ORDER BY id").all().map((g) => g.pgn).join('\n\n') + '\n'; }
+  allPgn(tournament = null) {
+    return this.sql("SELECT pgn FROM games WHERE status = 'finished' AND (:t IS NULL OR tournament_id = :t) ORDER BY id").all({ t: tournament }).map((g) => g.pgn).join('\n\n') + '\n';
+  }
   close() { this.db.close(); }
 }

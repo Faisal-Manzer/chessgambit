@@ -56,11 +56,18 @@ const routes = {
   'POST /api/tournament': async (_, b) => {
     const act = { start: 'startTournament', leave: 'leaveTournament', continue: 'continueTournament' }[b.action];
     if (!act) throw Object.assign(new Error('Unknown action'), { status: 400 });
-    match[act](b.time, b.help);
+    match[act](b);
     return match.view();
   },
   'POST /api/pause': async (_, b) => { if (b.on) match.pause(); else match.resume(); return match.view(); },
   'POST /api/bar': async (_, b) => { match.showBar(b.on); return match.view(); },
+  'GET /api/claude/tournaments': async () => ({ tournaments: match.tournaments }),
+  'POST /api/claude/tournament': async (_, b) => {
+    if (b.action === 'start') match.startTournament(b); else match.continueTournament(b);
+    return match.claudeView();
+  },
+  'POST /api/claude/resume': async () => { match.resume(); return match.claudeView(); },
+  'POST /api/claude/stopped': async (_, b) => match.sessionStopped(b),
   'GET /api/claude/state': async () => match.claudeView(),
   'GET /api/claude/wait': async (req, _, url) => {
     const ms = Math.min(Number(url.searchParams.get('ms')) || 50_000, 600_000);
@@ -92,7 +99,7 @@ const server = createServer(async (req, res) => {
     }
     if (req.method === 'GET' && url.pathname === '/games.pgn') {
       res.writeHead(200, { 'content-type': 'application/x-chess-pgn', 'content-disposition': 'attachment; filename="chessgambit.pgn"' });
-      return res.end(match.store.allPgn());
+      return res.end(match.store.allPgn(Number(url.searchParams.get('tournament')) || null));
     }
     const file = req.method === 'GET' && FILES[url.pathname];
     if (!file) return json(404, { error: 'Not found' });

@@ -16,7 +16,7 @@ const open = (t, dataDir = mkdtempSync(join(tmpdir(), 'chess-'))) => {
 };
 test('interrupted game resumes paused, with moves, comments and clocks', async (t) => {
   const m = open(t);
-  m.startTournament('30+30');
+  m.startTournament({ time: '30+30' });
   m.claudeMove({ move: 'e4', comment: 'Open {game}.', model: 'claude-test-1', effort: 'medium' });
   m.play('stockfish', 'e7e5');
   await sleep(60);
@@ -67,16 +67,16 @@ test('running out of time loses, pausing stops the clock, first moves are free',
 
 test('90 games: levels, colors, pause, records, stop at the end', async (t) => {
   const m = open(t);
-  m.startTournament();
+  const levels = [1400, 1600, 1800, 2000, 2200, 2500, 2900, 3190, 'full'];
+  m.startTournament({ name: 'fable-max', levels });
   assert.throws(() => m.newGame(), /Leave/);
   assert.throws(() => m.configureEngine({ elo: 2000 }), /Leave/);
   m.leaveTournament();
-  assert.throws(() => m.startTournament(), /Continue/);
   m.continueTournament();
   for (let i = 0; i < 90; i++) {
-    const { number, elo } = { number: m.tournament.played + 1, elo: m.engineSettings.elo };
+    const { number, elo } = { number: m.tournament.played + 1, elo: m.engineSettings.full ? 'full' : m.engineSettings.elo };
     assert.equal(number, i + 1);
-    assert.equal(elo, [1320, 1500, 1700, 1900, 2100, 2300, 2500, 2700, 2900][Math.floor(i / 10)]);
+    assert.equal(elo, levels[Math.floor(i / 10)]);
     assert.equal(m.seats[i % 2 ? 'b' : 'w'], 'claude');
     m.resign(i % 10 < 3 ? 'stockfish' : 'claude');
     const game = m.game;
@@ -122,7 +122,7 @@ test('records the model per move and per game, and upgrades an older database', 
 
 test('no engine help is enforced, fixed for the tournament and recorded', async (t) => {
   const m = open(t);
-  m.startTournament('10+0', false);
+  m.startTournament({ time: '10+0', help: false });
   assert.equal(m.claudeView().engineHelp, false);
   await assert.rejects(m.claudeSearch({ ms: 50 }), /No engine help/);
   m.setHelp(true);
@@ -141,4 +141,49 @@ test('no engine help is enforced, fixed for the tournament and recorded', async 
   assert.equal(again.store.db.prepare('SELECT engine_help FROM model_scores').get().engine_help, 0);
   again.leaveTournament();
   assert.equal(again.help, true);
+});
+
+test('several named tournaments: own settings, one player each, continue any', (t) => {
+  const m = open(t);
+  m.restartMs = 60_000;
+  assert.throws(() => m.startTournament({ levels: [3400] }), /3190.*full/);
+  assert.throws(() => m.startTournament({ levels: [] }), /levels/);
+  assert.throws(() => m.startTournament({ perLevel: 0 }), /per level/);
+  assert.throws(() => m.startTournament({ time: '5' }), /Time/);
+  const move = (model, effort) => m.claudeMove({ move: 'e4', model, effort, session: 's1' });
+  m.startTournament({ name: 'fable-max', levels: [1400, 'full'], perLevel: 2, time: '5+0', help: false });
+  move('claude-fable-5-2', 'max');
+  assert.throws(() => m.startTournament({ name: 'x' }), /Leave/);
+  m.leaveTournament();
+  m.startTournament({ name: 'opus-max', levels: [2000], perLevel: 4, time: '10+0' });
+  assert.equal(m.clock.base, 600_000);
+  move('claude-opus-5-6', 'max');
+  m.resign('stockfish');
+  m.leaveTournament();
+  m.continueTournament({ id: 1 });
+  assert.deepEqual([m.tournament.name, m.clock.base, m.help, m.engineSettings.elo], ['fable-max', 300_000, false, 1400]);
+  assert.throws(() => move('claude-fable-5-2', 'high'), /max effort/);
+  assert.ok(m.paused && m.view().error);
+  m.resume();
+  move('claude-fable-5-2', 'max');
+  assert.deepEqual(m.view().tournaments.map((x) => [x.id, x.name, x.played, x.total, x.points, x.model]),
+    [[2, 'opus-max', 1, 4, 1, 'claude-opus-5-6'], [1, 'fable-max', 0, 4, 0, 'claude-fable-5-2']]);
+  assert.match(m.store.allPgn(2), /Event "opus-max \(#2\)"/);
+  assert.equal(m.store.allPgn(1).trim(), '');
+  assert.equal(m.claudeView().tournament.levels, undefined);
+});
+
+test('the clock pauses when the playing session stops, also after a server restart', (t) => {
+  const m = open(t);
+  m.newGame({ w: 'claude', b: 'you' }, '5+0');
+  m.claudeMove({ move: 'e4', model: 'claude-test-1', effort: 'max', session: 's1' });
+  assert.equal(m.sessionStopped({ session: 'other', why: 'Stop' }).paused, false);
+  assert.equal(m.sessionStopped({ why: 'Stop' }).paused, false);
+  assert.equal(m.sessionStopped({ session: 's1', why: 'rate_limit' }).paused, true);
+  assert.match(m.store.sql("SELECT detail FROM events WHERE type = 'paused'").get().detail, /rate_limit/);
+  m.close();
+  const again = open(t, m.dir);
+  assert.ok(again.paused);
+  again.resume();
+  assert.equal(again.sessionStopped({ session: 's1', why: 'Stop' }).paused, true);
 });

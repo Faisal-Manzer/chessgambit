@@ -43,7 +43,19 @@
     <section class="panel" id="panel-cup" role="tabpanel" aria-labelledby="tab-cup" hidden>
       <p id="cupText"></p>
       <table id="cupTable" hidden></table>
-      <button type="button" id="cupButton"></button>
+      <button type="button" id="cupButton">Leave tournament</button>
+      <form id="cupForm">
+        <label>Name <input name="name" maxlength="60" placeholder="fable-max" required></label>
+        <label>Stockfish levels <textarea name="levels" rows="2" required></textarea></label>
+        <div class="seats">
+          <label>Games per level <input name="perLevel" type="number" min="1" max="100" required></label>
+          <label>Time per side <select name="time"></select></label>
+        </div>
+        <label class="check"><span><input type="checkbox" name="help"> Let Claude use its search engine</span></label>
+        <button type="submit" class="primary">Start tournament</button>
+      </form>
+      <h2>All tournaments</h2>
+      <table id="cupList"></table>
       <h2>Standings</h2>
       <table id="scores"></table>
       <a href="/games.pgn" download>Download all games (PGN)</a>
@@ -57,6 +69,7 @@
           <label>Black <select name="b"></select></label>
         </div>
         <label>Time per side <select name="time">
+          <option value="5+0">5 min, no added time</option>
           <option value="5+3">5 min + 3 s a move</option>
           <option value="10+0">10 min, no added time</option>
           <option value="15+10">15 min + 10 s a move</option>

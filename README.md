@@ -15,7 +15,7 @@ Chess in the browser between you, Claude (through MCP) and Stockfish.
 - Token counts: a background hook (`.claude/hooks/record-tokens.js`) adds input, output and thinking tokens to each of Claude's moves. It reads counts from the session log, never content.
 - Engine help: untick "Let Claude use its search engine" under New game to test Claude's own chess. The server then refuses `search`, and the choice is saved with every game and tournament.
 - Playing session: to rule out cheating, start Claude with only the chess tools:
-  `claude --tools "" --strict-mcp-config --mcp-config .mcp.json "$(cat PLAY.md)"`
+  `claude --tools "" --strict-mcp-config --mcp-config .mcp.json -- "$(cat PLAY.md)"`
 - Analysis bar: a second, full-strength Stockfish scores each position for the browser only. Turn it off with "Show analysis bar".
 - Tournament: Claude vs Stockfish, 10 games at each of 9 levels (1320, then 1500 to 2900 in steps of 200).
 - Clock: 10 minutes a side by default, nothing added per move. Each side's first move is free. Running out loses. Pause freezes it, and stopping the server pauses the game.
